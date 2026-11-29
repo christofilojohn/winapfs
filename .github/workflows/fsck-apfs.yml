@@ -88,7 +88,7 @@ jobs:
             '^(crash|diskfull|prealloc|dirquery|concurrent)',
             '^w5_',
             '^service\.',
-            '^(pagecache|inodecache)'
+            '^(pagecache|inodecache|race)'
           )
           $allNames = @(& ctest --test-dir build -C Release -N | ForEach-Object { if ($_ -match '^\s*Test\s+#\d+:\s+(\S+)') { $Matches[1] } })
           Write-Output "Total discovered CTest tests: $($allNames.Count)"
@@ -133,7 +133,7 @@ jobs:
               Remove-Item 'build\tests\unclean-*.img*', 'build\tests\w5raw-*.img*', 'build\tests\w5-multivol.img' -Force -ErrorAction SilentlyContinue
             },
             { Remove-Item 'build\tests\svc-*.img', 'build\tests\ctl-*.img' -Force -ErrorAction SilentlyContinue },
-            { Remove-Item 'build\tests\pagecache-*.img', 'build\tests\inodecache-*.img' -Force -ErrorAction SilentlyContinue }
+            { Remove-Item 'build\tests\pagecache-*.img', 'build\tests\inodecache-*.img', 'build\tests\race-*.img' -Force -ErrorAction SilentlyContinue }
           )
 
           for ($i = 0; $i -lt $stages.Count; $i++) {
