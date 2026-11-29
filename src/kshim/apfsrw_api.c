@@ -523,5 +523,12 @@ void kshim_pagecache_stats(char *buf, size_t size);
 
 void apfsrw_debug_stats(char *buf, size_t size)
 {
+	u64 allocs = 0, visits = 0;
+	size_t n;
 	kshim_pagecache_stats(buf, size);
+	apfs_spaceman_alloc_stats(&allocs, &visits);
+	n = strlen(buf);
+	if (n < size)
+		snprintf(buf + n, size - n, "; block allocations %llu, chunks examined %llu",
+			 (unsigned long long)allocs, (unsigned long long)visits);
 }

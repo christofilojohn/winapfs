@@ -1257,11 +1257,31 @@ fail:
  * may be replaced if needed for copy-on-write.  Returns 0 on success, or a
  * negative error code in case of failure.
  */
+/* winapfs: 1 restores upstream's first-fit search (A/B measurements) */
+#ifndef WINAPFS_ALLOC_FIRST_FIT
+#define WINAPFS_ALLOC_FIRST_FIT 0
+#endif
+
+/* winapfs: allocation statistics (apfsrw_debug_stats); allocations run inside a transaction */
+static u64 apfs_stat_allocs, apfs_stat_chunk_visits;
+
+void apfs_spaceman_alloc_stats(u64 *allocs, u64 *chunk_visits)
+{
+	*allocs = apfs_stat_allocs;
+	*chunk_visits = apfs_stat_chunk_visits;
+}
+
 static int apfs_chunk_allocate_block(struct super_block *sb,
 				     struct buffer_head **cib_bh,
 				     int index, u64 *bno)
 {
-	return apfs_chunk_alloc_free(sb, cib_bh, index, bno, true);
+	int err;
+
+	apfs_stat_chunk_visits++;
+	err = apfs_chunk_alloc_free(sb, cib_bh, index, bno, true);
+	if (!err)
+		apfs_stat_allocs++;
+	return err;
 }
 
 /**
@@ -1276,13 +1296,14 @@ static int apfs_chunk_allocate_block(struct super_block *sb,
  * success, or a negative error code in case of failure.
  */
 static int apfs_cib_allocate_block(struct super_block *sb,
-				   struct buffer_head **cib_bh, u64 *bno, bool backwards)
+				   struct buffer_head **cib_bh, u64 *bno, bool backwards,
+				   u32 lo, u32 hi, u32 *chunk_used)
 {
 	struct apfs_nxsb_info *nxi = APFS_NXI(sb);
 	struct apfs_spaceman *sm = APFS_SM(sb);
 	struct apfs_chunk_info_block *cib;
 	u32 chunk_count;
-	int i;
+	u32 i;
 
 	cib = (struct apfs_chunk_info_block *)(*cib_bh)->b_data;
 	if (nxi->nx_flags & APFS_CHECK_NODES && !apfs_obj_verify_csum(sb, *cib_bh)) {
@@ -1297,17 +1318,22 @@ static int apfs_cib_allocate_block(struct super_block *sb,
 		return -EFSCORRUPTED;
 	}
 
-	for (i = 0; i < chunk_count; ++i) {
-		int index;
+	/* winapfs: only the chunks lo..hi-1 (see apfs_spaceman_allocate_block) */
+	if (hi > chunk_count)
+		hi = chunk_count;
+	for (i = lo; i < hi; ++i) {
+		u32 index;
 		int err;
 
-		index = backwards ? chunk_count - 1 - i : i;
+		index = backwards ? hi - 1 - (i - lo) : i;
 
 		err = apfs_chunk_allocate_block(sb, cib_bh, index, bno);
 		if (err == -ENOSPC) /* This chunk is full */
 			continue;
 		if (err)
 			apfs_err(sb, "error during allocation");
+		else
+			*chunk_used = index;
 		return err;
 	}
 	return -ENOSPC;
@@ -1325,16 +1351,60 @@ static int apfs_cib_allocate_block(struct super_block *sb,
 int apfs_spaceman_allocate_block(struct super_block *sb, u64 *bno, bool backwards)
 {
 	struct apfs_spaceman *sm = APFS_SM(sb);
-	int i;
+	u32 nc = sm->sm_cib_count;
+	u32 hint_cib, hint_chunk, k;
 
-	for (i = 0; i < sm->sm_cib_count; ++i) {
+	/*
+	 * winapfs: next fit instead of first fit. Upstream searched from the
+	 * first (or, backwards, the last) chunk for every block, so each
+	 * allocation skipped every full chunk before the free space: with
+	 * 177 GB at the start of a 1 TB disk, ~1,400 chunks per 4 KiB block of
+	 * file data. The search now starts at the chunk the last allocation in
+	 * the same direction used, and wraps around once (the hinted cib's
+	 * chunks before the hint come last), so it still finds any free block.
+	 */
+	if (!nc)
+		goto nospc;
+	if (WINAPFS_ALLOC_FIRST_FIT) {	/* for A/B measurements only */
+		sm->sm_hint_fwd_cib = sm->sm_hint_fwd_chunk = 0;
+		sm->sm_hint_bwd_set = false;
+	}
+	if (backwards) {
+		hint_cib = sm->sm_hint_bwd_set ? sm->sm_hint_bwd_cib : nc - 1;
+		hint_chunk = sm->sm_hint_bwd_set ? sm->sm_hint_bwd_chunk : U32_MAX;
+	} else {
+		hint_cib = sm->sm_hint_fwd_cib;
+		hint_chunk = sm->sm_hint_fwd_chunk;
+	}
+	if (hint_cib >= nc) {
+		hint_cib = backwards ? nc - 1 : 0;
+		hint_chunk = backwards ? U32_MAX : 0;
+	}
+
+	for (k = 0; k <= nc; ++k) {
 		struct buffer_head *cib_bh;
 		u64 cib_bno;
-		int index;
+		u32 index, lo = 0, hi = U32_MAX, chunk = 0;
 		int err;
 
 		/* Keep extents and metadata separate to limit fragmentation */
-		index = backwards ? sm->sm_cib_count - 1 - i : i;
+		index = backwards ? (hint_cib + nc - k % nc) % nc : (hint_cib + k) % nc;
+		if (k == 0) {
+			if (backwards)
+				hi = hint_chunk == U32_MAX ? U32_MAX : hint_chunk + 1;
+			else
+				lo = hint_chunk;
+		} else if (k == nc) {	/* back at the first cib: the chunks skipped there */
+			if (backwards) {
+				if (hint_chunk == U32_MAX)
+					break;
+				lo = hint_chunk + 1;
+			} else {
+				if (hint_chunk == 0)
+					break;
+				hi = hint_chunk;
+			}
+		}
 
 		cib_bno = apfs_spaceman_read_cib_addr(sb, index);
 		cib_bh = apfs_sb_bread(sb, cib_bno);
@@ -1343,12 +1413,20 @@ int apfs_spaceman_allocate_block(struct super_block *sb, u64 *bno, bool backward
 			return -EIO;
 		}
 
-		err = apfs_cib_allocate_block(sb, &cib_bh, bno, backwards);
+		err = apfs_cib_allocate_block(sb, &cib_bh, bno, backwards, lo, hi, &chunk);
 		if (!err) {
 			/* The cib may have been moved */
 			apfs_spaceman_write_cib_addr(sb, index, cib_bh->b_blocknr);
 			/* The free block count has changed */
 			apfs_write_spaceman(sm);
+			if (backwards) {
+				sm->sm_hint_bwd_cib = index;
+				sm->sm_hint_bwd_chunk = chunk;
+				sm->sm_hint_bwd_set = true;
+			} else {
+				sm->sm_hint_fwd_cib = index;
+				sm->sm_hint_fwd_chunk = chunk;
+			}
 		}
 		brelse(cib_bh);
 		if (err == -ENOSPC) /* This cib is full */
@@ -1357,6 +1435,7 @@ int apfs_spaceman_allocate_block(struct super_block *sb, u64 *bno, bool backward
 			apfs_err(sb, "error during allocation");
 		return err;
 	}
+nospc:
 	/*
 	 * We checked the free space before starting the transaction, so this
 	 * isn't expected to happen.

@@ -216,6 +216,16 @@ volume; all pass. Secret is refused (the engine has no encryption, WILL_FAIL).
 
 Patches to vendored linux-apfs-rw (all marked `winapfs:`), mostly for MSVC (the
 xattr inode-flag fix in xattr.c is a real bug fix, see W4):
+- spaceman.c: next-fit block allocation (2026-11-29). Upstream searched from the
+  first chunk (metadata: the last) for every 4 KiB block, so each allocation
+  examined every full chunk before the free space (~1,400 on the user's 1 TB
+  disk with 177 GB used). `sm_hint_{fwd,bwd}_{cib,chunk}` in `struct
+  apfs_spaceman` keep where the last allocation in each direction landed; the
+  search starts there and wraps once. Measured on multivol (12 chunks) filled
+  in three 500 MiB files: chunks examined per allocation 2.5 / 6.4 / 10.3 →
+  1.0 / 1.0 / 1.0. `apfsrw_debug_stats` shows "block allocations N, chunks
+  examined M"; `WINAPFS_ALLOC_FIRST_FIT=1` (compile time) restores upstream's
+  search for A/B runs.
 - apfs.h: `#pragma pack(1)` around `#include "apfs_raw.h"` (no `__packed` suffix).
 - apfs_raw.h: `kl_entries` is `u8[]` on MSVC (array of structs ending in a
   flexible array; unused by the driver).

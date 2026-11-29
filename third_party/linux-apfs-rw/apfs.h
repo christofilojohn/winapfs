@@ -191,6 +191,14 @@ struct apfs_spaceman {
 	u64 sm_free_cache_base;
 	u64 sm_free_cache_blkcnt;
 
+	/*
+	 * winapfs: where the last allocation in each direction landed (cib
+	 * index, chunk index), so the next search starts there (next fit).
+	 */
+	u32 sm_hint_fwd_cib, sm_hint_fwd_chunk;
+	u32 sm_hint_bwd_cib, sm_hint_bwd_chunk;
+	bool sm_hint_bwd_set;
+
 	/* Shift to match an ip block with its bitmap in the array */
 	int sm_ip_bmaps_shift;
 	/* Mask to find an ip block's offset inside its ip bitmap */
@@ -1169,6 +1177,7 @@ extern int apfs_read_spaceman(struct super_block *sb);
 extern int apfs_free_queue_insert_nocache(struct super_block *sb, u64 bno, u64 count);
 extern int apfs_free_queue_insert(struct super_block *sb, u64 bno, u64 count);
 extern int apfs_spaceman_allocate_block(struct super_block *sb, u64 *bno, bool backwards);
+extern void apfs_spaceman_alloc_stats(u64 *allocs, u64 *chunk_visits);	/* winapfs */
 extern int apfs_write_ip_bitmaps(struct super_block *sb);
 extern int apfs_spaceman_get_free_blkcnt(struct super_block *sb, u64 *blkcnt);
 
