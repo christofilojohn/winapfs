@@ -87,7 +87,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           $stages = @(
-            '^(unit|image|cli|mount\.|mount_all|rawdev|mount_rawdev|rwengine|mount_case|mount_lib|mount_dotfiles|fsck)',
+            '^(unit|image|cli|mount\.|mount_all|rawdev|mount_rawdev|rwengine|mount_case|mount_lib|mount_dotfiles|mount_acl|fsck)',
             '^(write\.|write_fsck|mountwrite)',
             '^(crash|diskfull|prealloc|dirquery|concurrent)',
             '^w5_',

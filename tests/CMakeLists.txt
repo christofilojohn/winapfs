@@ -308,6 +308,14 @@ set_tests_properties(pagecache.reread PROPERTIES FIXTURES_REQUIRED pagecache_rer
 set_tests_properties(pagecache_fsck.sparse PROPERTIES FIXTURES_REQUIRED pagecache_done)
 set_tests_properties(pagecache_fsck.reread PROPERTIES FIXTURES_REQUIRED pagecache_reread_done)
 
+# permissions on a writable mount: full access for everyone except changing permissions
+if(TARGET winapfs)
+	add_test(NAME mount_acl.basic.img
+		COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File ${CMAKE_CURRENT_SOURCE_DIR}/acl_test.ps1
+			-Winapfs $<TARGET_FILE:winapfs> -Image ${TD}/basic.img -Work ${CMAKE_CURRENT_BINARY_DIR}/acl-basic.img -Volume Basic)
+	set_tests_properties(mount_acl.basic.img PROPERTIES RESOURCE_LOCK winfsp_mount PASS_REGULAR_EXPRESSION "OK: writable mount")
+endif()
+
 # the Windows write pattern: size first, then data (pending growth -> few extents)
 if(TARGET winapfs)
 	foreach(v "basic.img|Basic" "casesensitive.img|CaseSens")

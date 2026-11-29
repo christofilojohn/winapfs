@@ -84,7 +84,9 @@ tests/verify.cpp         winapfs-verify: manifest checker (image or mounted dir)
   cached forever (`FileInfoTimeout = ~0`), SD
   `O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;WD)`, `ReadOnlyVolume = 1`,
   and the write callbacks return STATUS_MEDIA_WRITE_PROTECTED. With `--rw`
-  (see W3): `FileInfoTimeout = 1000`, Everyone gets FA, the cache is
+  (see W3): `FileInfoTimeout = 1000`, everyone (incl. SY/BA) gets 0x1301FF
+  (full control minus WRITE_DAC/WRITE_OWNER: there is no SetSecurity, so the
+  Security tab shouldn't offer edits; `mount_acl.*`), the cache is
   invalidated on rename/delete. winfsp-x64.dll is delay-loaded via `FspLoad`.
   `NamedStreams` (xattrs) and `ReparsePoints` (symlinks etc.) are on (W4).
   `MaxComponentLength` is 255+1+127+6, because WinFsp checks `name:stream:$DATA`

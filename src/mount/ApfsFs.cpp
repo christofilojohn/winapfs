@@ -13,11 +13,18 @@
 
 namespace winapfs {
 
-// Fixed security descriptors. macOS owners don't correspond to Windows
-// accounts, so like FAT/exFAT there are no per-file ACLs: read-only mounts
-// are readable by everyone, writable mounts writable by everyone.
+// Fixed security descriptors. macOS owners (uid 501...) don't correspond to
+// Windows accounts, and macOS itself ignores ownership on external drives by
+// default, so like FAT/exFAT there are no per-file ACLs: read-only mounts are
+// readable by everyone, writable mounts writable by everyone. Files without
+// any write bit still show FILE_ATTRIBUTE_READONLY (Attributes).
+// Writable: 0x1301FF = every file right (read, write, append, EAs, execute,
+// delete child, attributes) + DELETE + READ_CONTROL + SYNCHRONIZE, i.e. full
+// control without WRITE_DAC/WRITE_OWNER: permissions can't be stored on APFS
+// (there is no SetSecurity), so Explorer's Security tab shouldn't offer to
+// change them. Before, everyone had FA.
 static const wchar_t *kSddlReadOnly = L"O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;WD)";
-static const wchar_t *kSddlWritable = L"O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)";
+static const wchar_t *kSddlWritable = L"O:BAG:BAD:P(A;;0x1301ff;;;SY)(A;;0x1301ff;;;BA)(A;;0x1301ff;;;WD)";
 
 constexpr size_t kDirCacheMax = 65536;
 
