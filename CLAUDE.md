@@ -473,10 +473,15 @@ Windows; ACLs are still the fixed SD, W7).
   the flag; Win32 writes through \\.\PhysicalDrive2 with Windows' RAW volume
   locked; both engines 3484 entries / 0 problems; fsck -c clean).
 
-Gate still open: the user's macOS `fsck_apfs` check of images written here
-(`build/tests/w3-*.img`, `w32-*.img`, `w5raw-*.img`, `w5-multivol.img`,
-`crash-*.img`, `full-*.img` after a test run); once it passes, physical-disk
-writes may drop the `--allow-disk-writes` requirement.
+macOS `fsck_apfs` gate: **passed in CI on 2026-11-29** (fsck-apfs.yml run
+46271715855, macos-26 arm64). The workflow runs the whole suite on Windows,
+then checks 7 winapfs-written images (basic, casesensitive, compressed,
+conc-compressed, crash-basic, full-basic, multivol + w5-multivol; "last
+modified by linux-apfs") with Apple's `fsck_apfs -n -l` before macOS touches
+them, mounts them read-write on macOS, compares a full-tree checksum read,
+writes, and runs `fsck_apfs` again: all OK. Still not validated with Apple's
+tools: writes to real disks. Dropping the `--allow-disk-writes` requirement
+for physical disks is the user's call.
 
 ### W7 status: service, control pipe, tray app, MSI done; bundle next
 
