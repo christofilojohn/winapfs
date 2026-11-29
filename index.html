@@ -44,15 +44,36 @@ td,th{padding:11px 14px;border-bottom:1px solid var(--line);text-align:left;vert
 pre{background:var(--code);color:#dfe6ff;padding:18px;border-radius:12px;overflow-x:auto;font:13.5px/1.8 "Cascadia Code",Consolas,ui-monospace,monospace}
 code{font-family:"Cascadia Code",Consolas,ui-monospace,monospace;font-size:.92em;overflow-wrap:anywhere}
 pre code{overflow-wrap:normal;font-size:1em}
-.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;list-style:none;padding:0;margin-bottom:14px}
-.flow li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font-size:14px}
-.flow li:not(:last-child)::after{content:" →";color:var(--acc)}
 details{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 18px;margin-bottom:8px}
 summary{cursor:pointer;font-weight:600}
 details p{color:var(--mut);margin-top:8px}
 footer{margin-top:56px;border-top:1px solid var(--line);padding-top:24px;padding-bottom:40px;font-size:14px;color:var(--mut)}
 footer p{margin-bottom:10px}
 @media (max-width:480px){nav{column-gap:16px}nav .brand{flex-basis:100%}}
+.dia{max-width:720px;margin:0 auto 16px}
+.dia figcaption{color:var(--mut);font-size:14px;text-align:center;margin-top:12px}
+.zone{border:1px dashed var(--line);border-radius:14px;padding:10px 14px 14px}
+.zone>small{display:block;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin-bottom:8px}
+.node{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;text-align:center;min-width:0}
+.node b{display:block;font-size:15px;overflow-wrap:anywhere}
+.node span{display:block;font-size:13px;line-height:1.45;color:var(--mut)}
+.node.own{border:2px solid var(--acc)}
+.arrow{text-align:center;color:var(--acc);font-size:13px;line-height:1.3;padding:7px 0}
+.arrow::after{content:"↓";display:block;font-size:20px;line-height:1}
+.paths{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.path{display:flex;flex-direction:column}
+.path .arrow:last-child{flex:1;display:flex;flex-direction:column;justify-content:flex-end}
+.path.alt .node{border-style:dashed}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;list-style:none;padding:0;counter-reset:s}
+.steps li{counter-increment:s;margin:0;text-align:left}
+.steps b::before{content:counter(s) ". ";color:var(--acc)}
+.blocks{display:flex;gap:5px;margin:4px 0 10px}
+.blocks i{flex:1;height:22px;border-radius:5px;border:1px solid var(--line)}
+.blocks .old{background:#7b87a8}
+.blocks .new{background:#5b4fe0;border-color:#5b4fe0}
+.blocks .free{border-style:dashed}
+.blocks .gone{border:1px dashed #7b87a8;opacity:.6}
+@media (max-width:640px){.steps{grid-template-columns:1fr}.paths{gap:8px}.node{padding:9px 7px}}
 </style>
 </head>
 <body>
@@ -122,8 +143,42 @@ winapfs-fsck \\.\PhysicalDrive2    # check a container (read-only)</code></pre>
 
 <section>
 <h2>How it works</h2>
-<ol class="flow"><li>Explorer and apps</li><li>WinFsp</li><li>winapfs</li><li>linux-apfs-rw</li><li>kshim</li><li>APFS disk or image</li></ol>
-<p><a href="https://github.com/linux-apfs/linux-apfs-rw">linux-apfs-rw</a>, with a few marked patches, runs on kshim, a small user-mode version of the Linux kernel APIs it needs. Encrypted volumes are read with ApfsLib from <a href="https://github.com/sgan81/apfs-fuse">apfs-fuse</a>. <code>winapfs-fsck</code> is a Windows port of <code>apfsck</code> from <a href="https://github.com/linux-apfs/apfsprogs">apfsprogs</a>.</p>
+<figure class="dia">
+  <div class="zone"><small>User mode</small><div class="node"><b>Explorer and your apps</b><span>See a normal drive letter</span></div></div>
+  <div class="arrow">Windows file calls</div>
+  <div class="zone"><small>Windows kernel</small><div class="node"><b>WinFsp driver</b><span>Passes file requests to user mode</span></div></div>
+  <div class="arrow">requests</div>
+  <div class="zone"><small>User mode: winapfs</small>
+    <div class="node own"><b>winapfs front-end</b><span>Maps create, read, rename, streams, reparse points and security onto an APFS reader</span></div>
+    <div class="paths">
+      <div class="path">
+        <div class="arrow">unencrypted</div>
+        <div class="node"><b>linux-apfs-rw</b><span>Linux APFS driver: read, experimental write</span></div>
+        <div class="arrow">kernel API calls</div>
+        <div class="node own"><b>kshim</b><span>The Linux kernel APIs it needs, in user mode</span></div>
+        <div class="arrow">block I/O</div>
+      </div>
+      <div class="path alt">
+        <div class="arrow">encrypted</div>
+        <div class="node"><b>ApfsLib</b><span>From apfs-fuse: read-only</span></div>
+        <div class="arrow">block I/O</div>
+      </div>
+    </div>
+  </div>
+  <div class="node"><b>APFS disk or image</b><span>Physical drive or raw .img file</span></div>
+  <figcaption>Outlined boxes are the parts written for winapfs. Replies travel back up the same path.</figcaption>
+</figure>
+<p><a href="https://github.com/linux-apfs/linux-apfs-rw">linux-apfs-rw</a> is built with a few marked patches. Encrypted volumes are read with ApfsLib from <a href="https://github.com/sgan81/apfs-fuse">apfs-fuse</a>. <code>winapfs-fsck</code>, a Windows port of <code>apfsck</code> from <a href="https://github.com/linux-apfs/apfsprogs">apfsprogs</a>, checks containers.</p>
+
+<h3 style="margin:30px 0 12px">How a write stays recoverable</h3>
+<figure class="dia">
+  <ol class="steps">
+    <li class="node"><div class="blocks" aria-hidden="true"><i class="old"></i><i class="old"></i><i class="free"></i><i class="free"></i></div><b>Last checkpoint</b><span>The saved state points to the current blocks.</span></li>
+    <li class="node"><div class="blocks" aria-hidden="true"><i class="old"></i><i class="old"></i><i class="new"></i><i class="free"></i></div><b>Copy on write</b><span>Changes go into free space. The checkpoint's blocks are left alone.</span></li>
+    <li class="node"><div class="blocks" aria-hidden="true"><i class="old"></i><i class="gone"></i><i class="new"></i><i class="free"></i></div><b>New checkpoint</b><span>Saving it switches to the new state.</span></li>
+  </ol>
+  <figcaption>Simplified. Grey is existing data, purple is newly written. This design means a crash or pulled cable before step 3 should leave the last checkpoint intact. Writing is still experimental: keep a backup.</figcaption>
+</figure>
 </section>
 
 <section id="faq">
