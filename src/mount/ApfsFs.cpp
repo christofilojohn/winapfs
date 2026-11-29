@@ -22,9 +22,13 @@ namespace winapfs {
 // delete child, attributes) + DELETE + READ_CONTROL + SYNCHRONIZE, i.e. full
 // control without WRITE_DAC/WRITE_OWNER: permissions can't be stored on APFS
 // (there is no SetSecurity), so Explorer's Security tab shouldn't offer to
-// change them. Before, everyone had FA.
+// change them. Before, everyone had FA. The OWNER RIGHTS entry (OW) replaces
+// the rights an owner gets implicitly (READ_CONTROL + WRITE_DAC): without it an
+// elevated administrator, as owner (O:BA), could still "change" permissions
+// (found by CI, which runs elevated).
 static const wchar_t *kSddlReadOnly = L"O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;WD)";
-static const wchar_t *kSddlWritable = L"O:BAG:BAD:P(A;;0x1301ff;;;SY)(A;;0x1301ff;;;BA)(A;;0x1301ff;;;WD)";
+static const wchar_t *kSddlWritable =
+	L"O:BAG:BAD:P(A;;0x1301ff;;;OW)(A;;0x1301ff;;;SY)(A;;0x1301ff;;;BA)(A;;0x1301ff;;;WD)";
 
 constexpr size_t kDirCacheMax = 65536;
 
