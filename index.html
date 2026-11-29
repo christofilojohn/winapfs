@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>winapfs: Mac (APFS) disks on Windows as drive letters</title>
+<meta name="description" content="Free, open-source APFS driver for Windows 10 and 11. Read Mac-formatted drives in Explorer, with experimental write support.">
+<link rel="canonical" href="https://christofilojohn.github.io/winapfs/">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<meta property="og:title" content="winapfs: Mac disks on Windows">
+<meta property="og:description" content="Free, open-source APFS support for Windows 10 and 11.">
+<meta property="og:image" content="https://christofilojohn.github.io/winapfs/logo-256.png">
+<meta property="og:url" content="https://christofilojohn.github.io/winapfs/">
+<style>
+:root{--bg:#f7f8fc;--card:#fff;--ink:#141a2b;--mut:#566079;--line:#e1e5ef;--acc:#3b52d9;--code:#10162a;--warn:#fff6e0;--wline:#e5a620}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1120;--card:#151b2e;--ink:#e8ecf7;--mut:#9ca6c0;--line:#262e47;--acc:#8c9dff;--code:#070a14;--warn:#2a2310;--wline:#a97c18}}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{background:var(--bg);color:var(--ink);font:16px/1.65 "Segoe UI",system-ui,-apple-system,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:0 20px}
+a{color:var(--acc)}
+nav{display:flex;align-items:center;gap:20px;padding-top:18px;padding-bottom:18px;flex-wrap:wrap}
+nav .brand{display:flex;align-items:center;gap:10px;font-weight:700;margin-right:auto;color:var(--ink);text-decoration:none}
+nav a{text-decoration:none;font-size:15px}
+header{text-align:center;padding-top:44px;padding-bottom:36px}
+header img{width:112px;height:112px}
+h1{font-size:clamp(30px,6vw,50px);line-height:1.15;letter-spacing:-.02em;margin:18px auto 14px;max-width:18ch}
+header p{color:var(--mut);font-size:18px;max-width:60ch;margin:0 auto}
+.btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin:28px 0 12px}
+.btn{display:inline-block;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.btn.main{background:linear-gradient(135deg,#0b78ad,#5b4fe0);color:#fff;border:0}
+.small,header p.small{font-size:14px;color:var(--mut)}
+.warn{background:var(--warn);border-left:4px solid var(--wline);border-radius:8px;padding:14px 18px}
+section{padding-top:44px}
+h2{font-size:26px;letter-spacing:-.01em;margin-bottom:16px}
+h3{font-size:17px;margin-bottom:6px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(270px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;min-width:0}
+.card p,.card li{color:var(--mut);font-size:15px}
+ul,ol{padding-left:20px}li{margin:4px 0}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line)}
+td,th{padding:11px 14px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+pre{background:var(--code);color:#dfe6ff;padding:18px;border-radius:12px;overflow-x:auto;font:13.5px/1.8 "Cascadia Code",Consolas,ui-monospace,monospace}
+code{font-family:"Cascadia Code",Consolas,ui-monospace,monospace;font-size:.92em;overflow-wrap:anywhere}
+pre code{overflow-wrap:normal;font-size:1em}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;list-style:none;padding:0;margin-bottom:14px}
+.flow li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font-size:14px}
+.flow li:not(:last-child)::after{content:" →";color:var(--acc)}
+details{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 18px;margin-bottom:8px}
+summary{cursor:pointer;font-weight:600}
+details p{color:var(--mut);margin-top:8px}
+footer{margin-top:56px;border-top:1px solid var(--line);padding-top:24px;padding-bottom:40px;font-size:14px;color:var(--mut)}
+footer p{margin-bottom:10px}
+</style>
+</head>
+<body>
+<nav class="wrap">
+  <a class="brand" href="#"><img src="logo.svg" width="28" height="28" alt="">winapfs</a>
+  <a href="#features">Features</a><a href="#install">Install</a><a href="#faq">FAQ</a>
+  <a href="https://github.com/christofilojohn/winapfs">GitHub</a>
+</nav>
+<main class="wrap">
+<header>
+  <img src="logo.svg" alt="winapfs logo">
+  <h1>Mac disks on Windows, as ordinary drive letters</h1>
+  <p>Plug in an APFS-formatted drive and open it in Explorer. Free, open-source software that reads Mac volumes, with experimental write support.</p>
+  <div class="btns">
+    <a class="btn main" href="https://github.com/christofilojohn/winapfs/releases/download/v0.8.0/winapfs-0.8.0-x64-setup.exe">Download 0.8.0 beta</a>
+    <a class="btn" href="https://github.com/christofilojohn/winapfs">View source</a>
+  </div>
+  <p class="small">Windows 10 / 11 x64 · about 4 MB · includes WinFsp · GPL-2.0</p>
+</header>
+
+<div class="warn"><strong>Experimental software, use at your own risk.</strong> winapfs is beta and writing to APFS is experimental: a bug could corrupt a volume and lose data. Back up anything you care about before connecting a disk, and before enabling writes. Disks mount <strong>read-only by default</strong>.</div>
+
+<section id="features">
+<h2>Features</h2>
+<div class="grid">
+  <div class="card"><h3>Mounts automatically</h3><p>A background service mounts APFS volumes when you connect a disk, remembers pinned drive letters, and unmounts cleanly on eject and shutdown.</p></div>
+  <div class="card"><h3>Dashboard and tray app</h3><p>See live read and write speed and capacity, safely eject, switch read-only or read-write, pin letters and run Verify Disk.</p></div>
+  <div class="card"><h3>Faithful to the Mac</h3><p>Mac file names (even with characters Windows forbids), compressed files, symlinks, extended attributes and timestamps.</p></div>
+  <div class="card"><h3>Encrypted volumes</h3><p>Read FileVault and encrypted APFS volumes with the password or recovery key. Optionally save it in Windows Credential Manager.</p></div>
+  <div class="card"><h3>Disks and images</h3><p>Several volumes per container, GPT disks with 512- or 4096-byte sectors, and raw <code>.img</code> disk images.</p></div>
+  <div class="card"><h3>Nothing proprietary</h3><p>The Linux APFS driver runs in user mode through WinFsp. winapfs adds no kernel driver of its own.</p></div>
+</div>
+</section>
+
+<section>
+<h2>Status</h2>
+<div class="scroll"><table>
+<tr><th>Capability</th><th>State</th></tr>
+<tr><td>Reading files, metadata, attributes, links, compression</td><td>✅ Stable, checked against manifests made on macOS</td></tr>
+<tr><td>Encrypted volumes</td><td>✅ Read-only</td></tr>
+<tr><td>Writing to unencrypted volumes</td><td>🧪 Experimental. Physical-disk writes are opt-in</td></tr>
+<tr><td>Writing to encrypted volumes, snapshots</td><td>⏳ Planned</td></tr>
+<tr><td>Writing to Fusion drives, Time Machine, macOS system volumes</td><td>⛔ Refused</td></tr>
+</table></div>
+<p style="margin-top:14px">On every push to <code>main</code>, CI sends nine test images written by winapfs, including some written during simulated crashes and on a full disk, to macOS. Apple's <code>fsck_apfs</code> checks them, macOS writes to them, and it checks them again. <a href="https://github.com/christofilojohn/winapfs/actions/workflows/fsck-apfs.yml">See the runs</a>. Writes to real disks have not been checked by Apple's tools.</p>
+</section>
+
+<section id="install">
+<h2>Install</h2>
+<div class="grid">
+  <div class="card"><h3>All-in-one (recommended)</h3><p>Installs WinFsp 2.2 and winapfs in one step.</p><p><a href="https://github.com/christofilojohn/winapfs/releases/download/v0.8.0/winapfs-0.8.0-x64-setup.exe">winapfs-0.8.0-x64-setup.exe</a></p></div>
+  <div class="card"><h3>MSI only</h3><p>If <a href="https://winfsp.dev/rel/">WinFsp</a> 2.x is already installed.</p><p><a href="https://github.com/christofilojohn/winapfs/releases/download/v0.8.0/winapfs-0.8.0-x64.msi">winapfs-0.8.0-x64.msi</a></p></div>
+</div>
+<p style="margin-top:14px">The installers are not code-signed yet, so SmartScreen may warn you (“More info” → “Run anyway”). Check your download against <a href="https://github.com/christofilojohn/winapfs/releases/download/v0.8.0/SHA256SUMS">SHA256SUMS</a>. <a href="https://github.com/christofilojohn/winapfs/releases">All releases</a>.</p>
+<ol style="margin-top:14px"><li>Run the installer.</li><li>Connect your APFS disk. It appears under <em>This PC</em>, read-only.</li><li>Click the winapfs tray icon to manage it. To uninstall, use <em>Settings → Apps</em>.</li></ol>
+</section>
+
+<section>
+<h2>Command line</h2>
+<pre><code>winapfs list                       # APFS disks, partitions and volumes
+winapfs mount disk.img *           # mount an image, no admin needed
+winapfs mount-all --ask            # every volume; ask for passwords
+winapfs ctl set Backup DriveLetter M:
+winapfs ctl eject Backup           # flush, unmount and eject
+winapfs-fsck \\.\PhysicalDrive2    # check a container (read-only)</code></pre>
+</section>
+
+<section>
+<h2>How it works</h2>
+<ol class="flow"><li>Explorer and apps</li><li>WinFsp</li><li>winapfs</li><li>linux-apfs-rw</li><li>kshim</li><li>APFS disk or image</li></ol>
+<p><a href="https://github.com/linux-apfs/linux-apfs-rw">linux-apfs-rw</a>, with a few marked patches, runs on kshim, a small user-mode version of the Linux kernel APIs it needs. Encrypted volumes are read with ApfsLib from <a href="https://github.com/sgan81/apfs-fuse">apfs-fuse</a>. <code>winapfs-fsck</code> is a Windows port of <code>apfsck</code> from <a href="https://github.com/linux-apfs/apfsprogs">apfsprogs</a>.</p>
+</section>
+
+<section id="faq">
+<h2>FAQ</h2>
+<details><summary>Is it safe to write to my disk?</summary><p>Don't rely on it without a backup. Writing is off by default and experimental. Copy-on-write transactions are designed so that a crash or pulled cable leaves the last checkpoint intact. If you only need to copy files off, stay read-only.</p></details>
+<details><summary>How do I turn on writing?</summary><p>Choose <em>Read-write</em> for the volume in the tray, or use <code>--rw</code> on the command line. Physical disks also need <em>Allow writing to disks</em> (<code>--allow-disk-writes</code>).</p></details>
+<details><summary>Why won't my volume mount read-write?</summary><p>winapfs refuses if the disk wasn't ejected cleanly from the Mac, or if the volume is encrypted, sealed, a Time Machine backup, another macOS-owned role, or part of a Fusion drive. For an unclean disk, eject it properly on the Mac or use read-only.</p></details>
+<details><summary>What are the other limitations?</summary><p>Hard links can't be created from Windows, and existing ones show as separate files. macOS owners aren't mapped to Windows accounts. Compressed files are rewritten uncompressed when changed.</p></details>
+<details><summary>How do I report a bug?</summary><p><a href="https://github.com/christofilojohn/winapfs/issues">Open an issue</a> with your Windows version and <code>winapfs list</code> output. For write problems, add <code>winapfs-fsck</code> output. Never send disk images containing private data.</p></details>
+</section>
+</main>
+<footer class="wrap">
+<p>winapfs is free software under <a href="https://github.com/christofilojohn/winapfs/blob/main/LICENSE">GPL-2.0</a>, provided “as is”, without warranty of any kind. Built on linux-apfs-rw, apfsprogs, apfs-fuse, <a href="https://github.com/winfsp/winfsp">WinFsp</a> and others: <a href="https://github.com/christofilojohn/winapfs#credits">full credits</a>.</p>
+<p>WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos.</p>
+<p>APFS, Mac, macOS and FileVault are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. winapfs is an independent project, not affiliated with or endorsed by either.</p>
+</footer>
+</body>
+</html>
