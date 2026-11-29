@@ -1263,44 +1263,46 @@ void truncate_inode_pages(struct address_space *m, loff_t start)
 	struct pmap *pm = m->kshim_pages;
 	pgoff_t first = (pgoff_t)((start + PAGE_SIZE - 1) >> PAGE_SHIFT);
 	struct folio *f, *next;
-	struct folio **victims = NULL;
-	size_t n = 0, cap = 0, i;
+	/*
+	 * In rounds of a fixed batch: no allocation, so nothing can stop the
+	 * truncation early and leave pages past EOF (whose buffers may map
+	 * blocks the driver just freed). Each round detaches what it collected,
+	 * so the next finds the rest.
+	 */
+	struct folio *victims[256];
+	size_t n, i;
 	if (!pm)
 		return;
-	mutex_lock(&m->kshim_lock);
-	PMAP_FOR_EACH(pm, i, f, next) {
-		if (f->page.index >= first) {
-			if (n == cap) {
-				size_t nc = cap ? cap * 2 : 64;
-				struct folio **nv = realloc(victims, nc * sizeof(*nv));
-				if (!nv)
-					break;
-				victims = nv;
-				cap = nc;
-			}
-			folio_get(f);
-			victims[n++] = f;
-		}
-	}
-	mutex_unlock(&m->kshim_lock);
-	for (i = 0; i < n; i++) {
-		f = victims[i];
-		folio_lock(f);
+	do {
+		n = 0;
 		mutex_lock(&m->kshim_lock);
-		if (f->page.mapping == m) {
-			/*
-			 * The driver's ->invalidate_folio is a no-op: buffers already
-			 * in a transaction are written by its commit, so they must
-			 * survive here (folio_detach keeps busy buffers alive).
-			 */
-			folio_clear_dirty(f);
-			folio_detach(m, f);
+		PMAP_FOR_EACH(pm, i, f, next) {
+			if (n == ARRAY_SIZE(victims))
+				break;
+			if (f->page.index >= first) {
+				folio_get(f);
+				victims[n++] = f;
+			}
 		}
 		mutex_unlock(&m->kshim_lock);
-		folio_unlock(f);
-		folio_put(f);
-	}
-	free(victims);
+		for (i = 0; i < n; i++) {
+			f = victims[i];
+			folio_lock(f);
+			mutex_lock(&m->kshim_lock);
+			if (f->page.mapping == m) {
+				/*
+				 * The driver's ->invalidate_folio is a no-op: buffers already
+				 * in a transaction are written by its commit, so they must
+				 * survive here (folio_detach keeps busy buffers alive).
+				 */
+				folio_clear_dirty(f);
+				folio_detach(m, f);
+			}
+			mutex_unlock(&m->kshim_lock);
+			folio_unlock(f);
+			folio_put(f);
+		}
+	} while (n == ARRAY_SIZE(victims));
 	/* zero the tail of a partial last page */
 	if (start & (PAGE_SIZE - 1)) {
 		struct folio *f = filemap_get_folio(m, (pgoff_t)(start >> PAGE_SHIFT));
