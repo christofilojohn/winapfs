@@ -8,6 +8,8 @@
 #include "Control.h"
 #include "Updater.h"
 
+#include <Windows.h>
+
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -55,22 +57,47 @@ int main()
 	Check(CompareVersions("0.7.5-beta", "0.7.5") == 0, "CompareVersions pre-release tuple");
 
 	// ---- DownloadUpdateInstaller offline security checks (must reject before network I/O)
-	std::wstring out_path;
-	std::string err;
-	Check(!DownloadUpdateInstaller("", "winapfs-0.7.5-x64-setup.exe", out_path, err),
-		"DownloadUpdateInstaller rejects empty URL");
-	Check(!DownloadUpdateInstaller("http://github.com/christofilojohn/winapfs/releases/download/v0.7.5/winapfs-0.7.5-x64-setup.exe",
-		"winapfs-0.7.5-x64-setup.exe", out_path, err),
-		"DownloadUpdateInstaller rejects non-HTTPS URL");
-	Check(!DownloadUpdateInstaller("https://evil.example.com/winapfs-0.7.5-x64-setup.exe",
-		"winapfs-0.7.5-x64-setup.exe", out_path, err),
-		"DownloadUpdateInstaller rejects untrusted HTTPS host");
-	Check(!DownloadUpdateInstaller("https://github.com/someone-else/winapfs/releases/download/v0.7.5/winapfs-0.7.5-x64-setup.exe",
-		"winapfs-0.7.5-x64-setup.exe", out_path, err),
-		"DownloadUpdateInstaller rejects another repository's release");
-	Check(!DownloadUpdateInstaller("https://objects.githubusercontent.com/winapfs-0.7.5-x64-setup.exe",
-		"winapfs-0.7.5-x64-setup.exe", out_path, err),
-		"DownloadUpdateInstaller rejects a bare CDN URL");
+	auto Try = [](const std::string &url, const std::string &sums_url) {
+		winapfs::UpdateInfo info;
+		info.download_url = url;
+		info.asset_name = "winapfs-0.7.5-x64-setup.exe";
+		info.checksums_url = sums_url;
+		std::wstring out_path;
+		std::string err;
+		return DownloadUpdateInstaller(info, out_path, err);
+	};
+	Check(!Try("https://github.com/christofilojohn/winapfs/releases/download/v0.7.5/winapfs-0.7.5-x64-setup.exe", ""),
+		"DownloadUpdateInstaller refuses a release without SHA256SUMS");
+	Check(!Try("https://github.com/christofilojohn/winapfs/releases/download/v0.7.5/winapfs-0.7.5-x64-setup.exe",
+		"https://evil.example.com/SHA256SUMS"),
+		"DownloadUpdateInstaller refuses SHA256SUMS from another host");
+	Check(!Try("https://github.com/christofilojohn/winapfs/releases/download/v0.7.5/winapfs-0.7.5-x64-setup.exe",
+		"http://github.com/christofilojohn/winapfs/releases/download/v0.7.5/SHA256SUMS"),
+		"DownloadUpdateInstaller refuses SHA256SUMS over HTTP");
+	Check(!Try("https://github.com/someone-else/winapfs/releases/download/v0.7.5/SHA256SUMS",
+		"https://github.com/someone-else/winapfs/releases/download/v0.7.5/SHA256SUMS"),
+		"DownloadUpdateInstaller refuses another repository's SHA256SUMS");
+
+	// ---- SHA256SUMS parsing and hashing
+	const std::string h1(64, 'a'), h2 = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
+	std::string sums = h1 + "  winapfs-0.7.5-x64.msi\r\n" + h2 + " *winapfs-0.7.5-x64-setup.exe\r\n";
+	Check(winapfs::ChecksumFor(sums, "winapfs-0.7.5-x64.msi") == h1, "ChecksumFor finds the MSI line");
+	Check(winapfs::ChecksumFor(sums, "winapfs-0.7.5-x64-setup.exe") == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"ChecksumFor accepts '*' (binary) lines and lowercases");
+	Check(winapfs::ChecksumFor(sums, "winapfs-0.7.5-x64").empty(), "ChecksumFor needs the exact name");
+	Check(winapfs::ChecksumFor("zz" + h1.substr(2) + "  x.msi\n", "x.msi").empty(), "ChecksumFor rejects a non-hex hash");
+	{
+		wchar_t dir[MAX_PATH], path[MAX_PATH];
+		GetTempPathW(MAX_PATH, dir);
+		GetTempFileNameW(dir, L"wap", 0, path);
+		HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+		DWORD w = 0;
+		WriteFile(f, "abc", 3, &w, nullptr);
+		CloseHandle(f);
+		Check(winapfs::Sha256File(path) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+			"Sha256File(\"abc\") is the FIPS 180-2 test vector");
+		DeleteFileW(path);
+	}
 
 	std::printf("%s (%d failures)\n", g_fail ? "FAILED" : "control_test: OK", g_fail);
 	return g_fail ? 1 : 0;

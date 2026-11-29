@@ -17,7 +17,7 @@ add_executable(winapfs-control-test control_test.cpp
 target_include_directories(winapfs-control-test PRIVATE ${CMAKE_SOURCE_DIR}/src/mount ${CMAKE_SOURCE_DIR}/src/tray)
 target_include_directories(winapfs-control-test SYSTEM PRIVATE ${TP})
 target_compile_definitions(winapfs-control-test PRIVATE WINAPFS_VERSION_W=L"${PROJECT_VERSION}")
-target_link_libraries(winapfs-control-test PRIVATE winhttp)
+target_link_libraries(winapfs-control-test PRIVATE winhttp bcrypt)
 target_compile_options(winapfs-control-test PRIVATE /W4)
 add_test(NAME unit.control COMMAND winapfs-control-test)
 

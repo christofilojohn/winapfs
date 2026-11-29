@@ -62,8 +62,27 @@ enum MenuId : UINT
 	ID_CHECK_UPDATES,
 	ID_ABOUT,
 	ID_EXIT,
+	ID_AUTO_UPDATE_CHECK,
 	ID_VOLUME_BASE = 1000,   // + 20 * volume index + action
 };
+
+// Checking GitHub for updates on its own is opt-in (per user):
+// HKCU\Software\winapfs\Tray, AutoUpdateCheck (DWORD, default 0).
+bool AutoUpdateCheckEnabled()
+{
+	DWORD v = 0, size = sizeof(v);
+	return RegGetValueW(HKEY_CURRENT_USER, L"Software\\winapfs\\Tray", L"AutoUpdateCheck", RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS && v != 0;
+}
+
+void SetAutoUpdateCheck(bool on)
+{
+	HKEY k;
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\winapfs\\Tray", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+		return;
+	DWORD v = on ? 1 : 0;
+	RegSetValueExW(k, L"AutoUpdateCheck", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&v), sizeof(v));
+	RegCloseKey(k);
+}
 
 enum VolumeAction : UINT
 {
@@ -893,12 +912,11 @@ void ActionInstallUpdate()
 	}
 	if (g_downloading_update.exchange(true))
 		return;
-	std::string url = g_update.download_url;
-	std::string asset = g_update.asset_name;
+	UpdateInfo info = g_update;
 	SyncDashboardState(g_last_dash);
-	SpawnBg([url, asset] {
+	SpawnBg([info] {
 		auto *dl = new UpdateDownloadMsg;
-		dl->ok = DownloadUpdateInstaller(url, asset, dl->path, dl->err);
+		dl->ok = DownloadUpdateInstaller(info, dl->path, dl->err);   // checked against SHA256SUMS
 		g_downloading_update.store(false);
 		if (g_exiting.load() || !PostMessageW(g_wnd, WM_UPDATE_DOWNLOAD_DONE, 0, reinterpret_cast<LPARAM>(dl)))
 			delete dl;
@@ -998,6 +1016,7 @@ void ShowMenu()
 	else
 		AppendMenuW(m, MF_STRING, ID_SERVICE_INSTALL, L"Install the winapfs service\x2026");
 	AppendMenuW(m, MF_STRING, ID_CHECK_UPDATES, L"Check for updates\x2026");
+	AppendMenuW(m, MF_STRING | (AutoUpdateCheckEnabled() ? MF_CHECKED : 0), ID_AUTO_UPDATE_CHECK, L"Check for updates automatically");
 	AppendMenuW(m, MF_STRING, ID_ABOUT, L"About winapfs");
 	AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit");
 
@@ -1051,6 +1070,9 @@ void ShowMenu()
 		break;
 	case ID_CHECK_UPDATES:
 		ActionCheckUpdates(true);
+		break;
+	case ID_AUTO_UPDATE_CHECK:
+		SetAutoUpdateCheck(!AutoUpdateCheckEnabled());
 		break;
 	case ID_ABOUT:
 		About();
@@ -1363,7 +1385,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 		DashboardShow();
 	StartPollAsync();
 	SetTimer(g_wnd, TIMER_POLL, kPollMs, nullptr);
-	SetTimer(g_wnd, TIMER_STARTUP_UPDATE, 10000, nullptr);
+	// contacting GitHub without being asked is opt-in (tray menu)
+	if (AutoUpdateCheckEnabled())
+		SetTimer(g_wnd, TIMER_STARTUP_UPDATE, 10000, nullptr);
 
 	MSG msg;
 	while (GetMessageW(&msg, nullptr, 0, 0) > 0)

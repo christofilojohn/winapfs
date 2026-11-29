@@ -7,12 +7,15 @@
 #include <nlohmann/json.hpp>
 
 #include <Windows.h>
+#include <bcrypt.h>
 #include <winhttp.h>
 
 #include <array>
 #include <cctype>
 #include <cstdlib>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace winapfs {
 namespace {
@@ -243,7 +246,9 @@ UpdateInfo CheckForUpdates(const std::string &current_version)
 			std::string aurl = a["browser_download_url"].get<std::string>();
 			if (!IsTrustedDownloadUrl(aurl))
 				continue;
-			if (EndsWithNoCase(aname, "-x64-setup.exe") && setup_url.empty())
+			if (aname == "SHA256SUMS")
+				info.checksums_url = aurl;
+			else if (EndsWithNoCase(aname, "-x64-setup.exe") && setup_url.empty())
 			{
 				setup_url = aurl;
 				setup_name = aname;
@@ -272,9 +277,12 @@ UpdateInfo CheckForUpdates(const std::string &current_version)
 	return info;
 }
 
-bool DownloadUpdateInstaller(const std::string &url, const std::string &asset_name, std::wstring &out_path, std::string &err)
+// GET a release asset of this repository over HTTPS, handing the body to sink
+// in pieces (sink returns false to stop with its own error). At most max_bytes.
+static bool HttpsGet(const std::string &url, uint64_t max_bytes, const std::function<bool(const char *, DWORD, std::string &)> &sink,
+	uint64_t &total, std::string &err)
 {
-	out_path.clear();
+	total = 0;
 	if (!StartsWith(url, "https://"))
 	{
 		err = "Refusing non-HTTPS update URL";
@@ -285,7 +293,6 @@ bool DownloadUpdateInstaller(const std::string &url, const std::string &asset_na
 		err = "Refusing untrusted update host";
 		return false;
 	}
-
 	std::wstring wurl = ToWide(url);
 	wchar_t host[256] = {};
 	wchar_t path[4096] = {};
@@ -300,7 +307,6 @@ bool DownloadUpdateInstaller(const std::string &url, const std::string &asset_na
 		err = "Invalid update URL";
 		return false;
 	}
-
 	WinHttpHandle session{ WinHttpOpen(L"winapfs/" WINAPFS_VERSION_W, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0) };
 	if (!session.h)
 	{
@@ -308,37 +314,150 @@ bool DownloadUpdateInstaller(const std::string &url, const std::string &asset_na
 		return false;
 	}
 	WinHttpSetTimeouts(session.h, 5000, 10000, 15000, 60000);
-
 	WinHttpHandle conn{ WinHttpConnect(session.h, host, uc.nPort, 0) };
 	if (!conn.h)
 	{
 		err = Win32Err("Cannot connect to download server");
 		return false;
 	}
-
 	WinHttpHandle req{ WinHttpOpenRequest(conn.h, L"GET", path[0] ? path : L"/", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) };
 	if (!req.h)
 	{
 		err = Win32Err("Cannot open download request");
 		return false;
 	}
-
 	DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
 	WinHttpSetOption(req.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
-
 	if (!WinHttpSendRequest(req.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
 	    !WinHttpReceiveResponse(req.h, nullptr))
 	{
-		err = Win32Err("Installer download failed");
+		err = Win32Err("Download failed");
 		return false;
 	}
-
 	DWORD status = 0;
 	DWORD status_sz = sizeof(status);
 	if (!WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX) ||
 	    status != 200)
 	{
 		err = "Download failed with HTTP " + std::to_string(status);
+		return false;
+	}
+	char buf[32768];
+	for (;;)
+	{
+		DWORD avail = 0;
+		if (!WinHttpQueryDataAvailable(req.h, &avail))
+		{
+			err = Win32Err("Download interrupted");
+			return false;
+		}
+		if (avail == 0)
+			return true;
+		DWORD got = 0;
+		if (!WinHttpReadData(req.h, buf, avail < sizeof(buf) ? avail : static_cast<DWORD>(sizeof(buf)), &got))
+		{
+			err = Win32Err("Download read error");
+			return false;
+		}
+		if (got == 0)
+			return true;
+		if (total + got > max_bytes)
+		{
+			err = "Download exceeds its size limit";
+			return false;
+		}
+		if (!sink(buf, got, err))
+			return false;
+		total += got;
+	}
+}
+
+std::string Sha256File(const std::wstring &path)
+{
+	HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+	if (f == INVALID_HANDLE_VALUE)
+		return "";
+	BCRYPT_ALG_HANDLE alg = nullptr;
+	BCRYPT_HASH_HANDLE hash = nullptr;
+	std::string hex;
+	if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
+	    BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0)
+	{
+		std::vector<UCHAR> buf(1 << 20);
+		DWORD got = 0;
+		bool ok = true;
+		while (ok && ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) && got > 0)
+			ok = BCryptHashData(hash, buf.data(), got, 0) == 0;
+		UCHAR digest[32];
+		if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0)
+		{
+			static const char *hx = "0123456789abcdef";
+			for (UCHAR b : digest)
+			{
+				hex.push_back(hx[b >> 4]);
+				hex.push_back(hx[b & 15]);
+			}
+		}
+	}
+	if (hash)
+		BCryptDestroyHash(hash);
+	if (alg)
+		BCryptCloseAlgorithmProvider(alg, 0);
+	CloseHandle(f);
+	return hex;
+}
+
+std::string ChecksumFor(const std::string &sums, const std::string &name)
+{
+	size_t pos = 0;
+	while (pos < sums.size())
+	{
+		size_t nl = sums.find('\n', pos);
+		std::string line = sums.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+		pos = nl == std::string::npos ? sums.size() : nl + 1;
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+			line.pop_back();
+		if (line.size() < 66 || line[64] != ' ')
+			continue;
+		std::string hash = line.substr(0, 64);
+		size_t n = 65;
+		if (n < line.size() && (line[n] == ' ' || line[n] == '*'))
+			n++;
+		if (line.substr(n) != name)
+			continue;
+		for (auto &c : hash)
+		{
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			if (!std::isxdigit(static_cast<unsigned char>(c)))
+				return "";
+		}
+		return hash;
+	}
+	return "";
+}
+
+bool DownloadUpdateInstaller(const UpdateInfo &info, std::wstring &out_path, std::string &err)
+{
+	out_path.clear();
+	// Only installers the release vouches for: its SHA256SUMS must list this
+	// asset, and the download must match. (Before, any file at a release URL
+	// of this repository was run.)
+	if (info.checksums_url.empty())
+	{
+		err = "This release has no SHA256SUMS, so its installer can't be checked. Download it from the release page instead.";
+		return false;
+	}
+	std::string sums;
+	uint64_t total = 0;
+	if (!HttpsGet(info.checksums_url, 64 * 1024, [&](const char *p, DWORD n, std::string &) { sums.append(p, n); return true; }, total, err))
+	{
+		err = "Cannot download SHA256SUMS: " + err;
+		return false;
+	}
+	std::string want = ChecksumFor(sums, info.asset_name);
+	if (want.empty())
+	{
+		err = "SHA256SUMS does not list " + info.asset_name;
 		return false;
 	}
 
@@ -349,64 +468,42 @@ bool DownloadUpdateInstaller(const std::string &url, const std::string &asset_na
 		err = "Cannot resolve temp folder";
 		return false;
 	}
-	std::wstring dest = std::wstring(tmp_dir) + SanitizeAssetName(asset_name);
-
+	std::wstring dest = std::wstring(tmp_dir) + SanitizeAssetName(info.asset_name);
 	HANDLE file = CreateFileW(dest.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)
 	{
 		err = Win32Err("Cannot create temporary installer file");
 		return false;
 	}
-
-	uint64_t total_written = 0;
-	bool ok = true;
-	char buf[32768];
-	for (;;)
-	{
-		DWORD avail = 0;
-		if (!WinHttpQueryDataAvailable(req.h, &avail))
-		{
-			err = Win32Err("Download interrupted");
-			ok = false;
-			break;
-		}
-		if (avail == 0)
-			break;
-		DWORD to_read = avail < sizeof(buf) ? avail : static_cast<DWORD>(sizeof(buf));
-		DWORD got = 0;
-		if (!WinHttpReadData(req.h, buf, to_read, &got))
-		{
-			err = Win32Err("Download read error");
-			ok = false;
-			break;
-		}
-		if (got == 0)
-			break;
-		if (total_written + got > kMaxInstallerBytes)
-		{
-			err = "Installer exceeds 100 MiB size limit";
-			ok = false;
-			break;
-		}
+	bool ok = HttpsGet(info.download_url, kMaxInstallerBytes, [&](const char *p, DWORD n, std::string &e) {
 		DWORD written = 0;
-		if (!WriteFile(file, buf, got, &written, nullptr) || written != got)
+		if (!WriteFile(file, p, n, &written, nullptr) || written != n)
 		{
-			err = Win32Err("Cannot write temporary installer file");
-			ok = false;
-			break;
+			e = Win32Err("Cannot write temporary installer file");
+			return false;
 		}
-		total_written += written;
-	}
-
+		return true;
+	}, total, err);
 	CloseHandle(file);
-	if (!ok || total_written < kMinInstallerBytes)
+	if (ok && total < kMinInstallerBytes)
 	{
-		if (ok)
-			err = "Downloaded installer is unexpectedly small";
+		err = "Downloaded installer is unexpectedly small";
+		ok = false;
+	}
+	if (ok)
+	{
+		std::string got = Sha256File(dest);
+		if (got != want)
+		{
+			err = "The downloaded installer does not match the release's SHA256SUMS (got " + (got.empty() ? std::string("no hash") : got) + ")";
+			ok = false;
+		}
+	}
+	if (!ok)
+	{
 		DeleteFileW(dest.c_str());
 		return false;
 	}
-
 	out_path = dest;
 	return true;
 }

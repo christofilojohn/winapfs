@@ -86,3 +86,11 @@ if ($WinFspMsi) {
 	if ($LASTEXITCODE -ne 0) { throw "wix bundle build failed" }
 	Write-Output "built $setup ($([int]((Get-Item $setup).Length / 1KB)) KiB)"
 }
+
+# SHA256SUMS for this version's installers (sha256sum format). Releases publish
+# it next to the installers; the tray's updater refuses an installer whose hash
+# isn't listed there.
+$sums = @(Get-ChildItem $Out -File | Where-Object { $_.Name -like "winapfs-$version-x64*" -and $_.Extension -in '.msi', '.exe' } |
+	Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" })
+[IO.File]::WriteAllLines("$Out\SHA256SUMS", [string[]]$sums)
+Write-Output "wrote $Out\SHA256SUMS ($($sums.Count) files)"

@@ -69,6 +69,10 @@ jobs:
         run: |
           $msi = Join-Path $env:RUNNER_TEMP 'winfsp-2.2.26323.msi'
           Invoke-WebRequest -Uri 'https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi' -OutFile $msi
+          # pinned (the WinFsp v2.2 release's asset digest), as in build.yml
+          $got = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19') { throw "WinFsp MSI SHA-256 mismatch: $got" }
+          if ((Get-AuthenticodeSignature $msi).Status -ne 'Valid') { throw "WinFsp MSI signature is not valid" }
           $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', $msi, '/qn', 'ADDLOCAL=ALL'
           if ($proc.ExitCode -notin 0, 3010) {
             throw "WinFsp installation failed with exit code $($proc.ExitCode)"
