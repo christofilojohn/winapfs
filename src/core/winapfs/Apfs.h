@@ -225,6 +225,10 @@ public:
 	virtual int SetMode(uint64_t inode, uint32_t mode) { return -30; }
 	// Makes everything written so far durable (a transaction commit).
 	virtual int Sync() { return -30; }
+	// Sync, then hold off writes to the disk until Thaw (reads go on): the disk
+	// stays at its last checkpoint, e.g. while winapfs-fsck checks it. Same thread.
+	virtual int Freeze() { return 0; }
+	virtual void Thaw() {}
 
 protected:
 	explicit Volume(const VolumeInfo &info) : m_info(info) {}

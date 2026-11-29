@@ -102,6 +102,70 @@ int apfsrw_sync(apfsrw_mount *m)
 	return err;
 }
 
+/*
+ * Freeze: sync, then hold the container's transaction lock (nx_big_sem)
+ * shared. Every transaction takes it exclusively, so none can start or
+ * commit, and the engine writes to the device only when it commits: the disk
+ * stays at the last checkpoint, which is what winapfs-fsck checks. Reads go on.
+ * Volumes of one container share the lock; the shim's rw_semaphore is an SRW
+ * lock, which must not be taken twice by one thread, so freezes are counted
+ * per container. Freeze and thaw must run on the same thread.
+ */
+static SRWLOCK g_freeze_lock = SRWLOCK_INIT;
+static struct { struct apfs_nxsb_info *nxi; int count; } g_frozen[16];
+
+int apfsrw_freeze(apfsrw_mount *m)
+{
+	struct apfs_nxsb_info *nxi;
+	int i, err, slot = -1;
+
+	if (sb_rdonly(m->sb))
+		return 0;
+	err = apfsrw_sync(m);
+	nxi = APFS_NXI(m->sb);
+	AcquireSRWLockExclusive(&g_freeze_lock);
+	for (i = 0; i < (int)ARRAY_SIZE(g_frozen); i++) {
+		if (g_frozen[i].nxi == nxi) {
+			g_frozen[i].count++;
+			ReleaseSRWLockExclusive(&g_freeze_lock);
+			return err;
+		}
+		if (!g_frozen[i].nxi && slot < 0)
+			slot = i;
+	}
+	if (slot < 0) {
+		ReleaseSRWLockExclusive(&g_freeze_lock);
+		return -EBUSY;
+	}
+	g_frozen[slot].nxi = nxi;
+	g_frozen[slot].count = 1;
+	ReleaseSRWLockExclusive(&g_freeze_lock);
+	down_read(&nxi->nx_big_sem);	/* waits for a commit in progress */
+	return err;
+}
+
+void apfsrw_thaw(apfsrw_mount *m)
+{
+	struct apfs_nxsb_info *nxi;
+	int i;
+
+	/* by the table, not sb_rdonly: a write error can turn the mount read-only while frozen */
+	nxi = APFS_NXI(m->sb);
+	AcquireSRWLockExclusive(&g_freeze_lock);
+	for (i = 0; i < (int)ARRAY_SIZE(g_frozen); i++) {
+		if (g_frozen[i].nxi == nxi) {
+			if (--g_frozen[i].count == 0) {
+				g_frozen[i].nxi = NULL;
+				ReleaseSRWLockExclusive(&g_freeze_lock);
+				up_read(&nxi->nx_big_sem);
+				return;
+			}
+			break;
+		}
+	}
+	ReleaseSRWLockExclusive(&g_freeze_lock);
+}
+
 bool apfsrw_is_readwrite(apfsrw_mount *m)
 {
 	return !sb_rdonly(m->sb);

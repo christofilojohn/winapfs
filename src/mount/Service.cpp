@@ -393,6 +393,18 @@ public:
 		return "the volume is gone";
 	}
 
+	// Non-empty while a disk check runs on this volume's disk: user changes
+	// (mount, unmount, eject, settings) wait for it. Unmounting stops writes
+	// with a sync, which would wait for the frozen disk while holding m_mutex.
+	std::string BusyReason(const std::string &uuid)
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Disk *d = nullptr;
+		if (Find(uuid, &d) && !m_verifying_path.empty() && d->path == m_verifying_path)
+			return "a disk check is running on this disk; try again when it has finished";
+		return "";
+	}
+
 	std::string Unmount(const std::string &uuid)
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -530,6 +542,7 @@ public:
 		std::string path;
 		int part = -1;
 		bool has_rw = false;
+		std::vector<std::shared_ptr<ApfsFs>> rw;   // frozen while fsck runs
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
 			Disk *d = nullptr;
@@ -538,15 +551,38 @@ public:
 				return "no such volume";
 			for (const auto &m : d->mounts)
 				if (m.fs->Vol().Writable())
-				{
-					has_rw = true;
-					m.fs->Vol().Sync();
-				}
+					rw.push_back(m.fs);
+			has_rw = !rw.empty();
 			path = d->path;
 			part = s->part;
+			if (path.empty() || path.find('"') != std::string::npos)
+				return "invalid disk path";
+			// user unmount/eject/mount/set of this disk wait for the check
+			m_verifying_path = path;
 		}
-		if (path.empty() || path.find('"') != std::string::npos)
-			return "invalid disk path";
+		struct VerifyEnd
+		{
+			AutoMounter &am;
+			std::vector<std::shared_ptr<ApfsFs>> &frozen;
+			~VerifyEnd()
+			{
+				for (auto it = frozen.rbegin(); it != frozen.rend(); ++it)
+					(*it)->Vol().Thaw();
+				std::lock_guard<std::mutex> lock(am.m_mutex);
+				am.m_verifying_path.clear();
+			}
+		};
+		std::vector<std::shared_ptr<ApfsFs>> frozen;
+		VerifyEnd end{ *this, frozen };
+		// Read-write volumes: sync, then no commits until the check ends, so
+		// the disk stays at its last checkpoint. Before, fsck read the raw
+		// disk while writes went on and could report corruption that wasn't
+		// there. Reads continue; writes wait (at most the fsck timeout).
+		for (auto &fs : rw)
+		{
+			fs->Vol().Freeze();
+			frozen.push_back(fs);
+		}
 
 		wchar_t exe_buf[MAX_PATH];
 		DWORD fn = GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
@@ -647,7 +683,7 @@ private:
 	struct Mounted
 	{
 		std::string uuid, name;
-		std::unique_ptr<ApfsFs> fs;
+		std::shared_ptr<ApfsFs> fs;   // shared: Verify keeps frozen volumes alive
 	};
 	struct VolStatus
 	{
@@ -941,6 +977,7 @@ private:
 	SERVICE_STATUS_HANDLE m_status;
 	std::mutex m_mutex;
 	std::mutex m_verify_mutex;   // one disk check at a time (Verify)
+	std::string m_verifying_path;   // disk being checked (m_mutex); user changes to it wait
 	std::vector<std::unique_ptr<Disk>> m_disks;
 	std::set<std::string> m_ejected;   // disks ejected through the control pipe, until they go
 };
@@ -1140,7 +1177,11 @@ private:
 		std::vector<std::string> f = SplitTabs(req);
 		const std::string &cmd = f[0];
 		std::string err, out;
-		if (cmd == "list")
+		if ((cmd == "mount" || cmd == "unmount" || cmd == "eject" || cmd == "set") && f.size() >= 2)
+			err = m_mounter.BusyReason(f[1]);
+		if (!err.empty())
+			;   // a disk check is running on that disk
+		else if (cmd == "list")
 		{
 			for (const auto &l : m_mounter.List())
 				out += l + "\n";

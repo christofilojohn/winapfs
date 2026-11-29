@@ -126,6 +126,36 @@ if ($Phase -eq 'inner') {
 	Check ((Ctl @('verify', 'Basic')).Code -eq 0) "ctl verify Basic"
 	Check ((Ctl @('verify', 'VolA')).Code -eq 0) "ctl verify VolA (while mounted rw)"
 
+	# Verify while another process keeps writing to the rw volume: the service
+	# freezes commits during the check, so it must never report corruption
+	# (before, fsck read the raw disk mid-commit). Writes wait, then go on.
+	$letter = (Vols)['VolA'].Letter
+	$writer = Start-Job -ScriptBlock {
+		param($dir)
+		$buf = New-Object byte[] 262144
+		$n = 0
+		while ($true) {
+			# flushed: each file is a commit, so commits overlap the checks
+			$fs = [IO.File]::Open("$dir\churn-$($n % 40).bin", 'Create', 'Write', 'ReadWrite')
+			$fs.Write($buf, 0, $buf.Length)
+			$fs.Flush($true)
+			$fs.Close()
+			if ($n % 3 -eq 0) { Remove-Item "$dir\churn-$(($n + 20) % 40).bin" -ErrorAction SilentlyContinue }
+			$n++
+		}
+	} -ArgumentList "$letter\"
+	Start-Sleep -Milliseconds 500
+	$bad = @()
+	for ($k = 0; $k -lt 5; $k++) {
+		$r = Ctl @('verify', 'VolA')
+		if ($r.Code -ne 0) { $bad += "run ${k}: $($r.Out -join ' | ')" }
+	}
+	$jobState = (Get-Job -Id $writer.Id).State
+	Stop-Job $writer; Remove-Job $writer -Force
+	Check ($jobState -eq 'Running') "the writer kept writing during the checks"
+	Check ($bad.Count -eq 0) "5 verifies of VolA during writes are clean ($($bad -join '; '))"
+	Check ((Ctl @('verify', 'VolA')).Code -eq 0) "verify VolA after the writer stopped"
+
 	Check ((Ctl @('set', 'VolB', 'Disabled', '1')).Code -eq 0 -and (Vols)['VolB'].State -eq 'disabled') "VolB disabled (unmounted)"
 	Check ((Ctl @('set', 'VolB', 'Disabled', '0')).Code -eq 0 -and (Vols)['VolB'].State -eq 'mounted') "VolB enabled (mounted)"
 

@@ -496,6 +496,16 @@ public:
 		return apfsrw_sync(m_mount);
 	}
 
+	int Freeze() override
+	{
+		return apfsrw_freeze(m_mount);
+	}
+
+	void Thaw() override
+	{
+		apfsrw_thaw(m_mount);
+	}
+
 private:
 	int Setattr(uint64_t inode, const apfsrw_setattr_t &a)
 	{

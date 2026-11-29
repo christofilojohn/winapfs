@@ -73,6 +73,12 @@ int apfsrw_mount_volume(const wchar_t *path, uint64_t offset, uint64_t size, uns
 /* Commits everything, writes the unmount time, and releases the device. */
 int apfsrw_unmount(apfsrw_mount *m);
 int apfsrw_sync(apfsrw_mount *m);
+/* Sync, then hold off every transaction of the volume's container (reads go
+ * on) until apfsrw_thaw, so the disk stays at its last checkpoint, e.g. while
+ * winapfs-fsck checks it. Counted per container; freeze and thaw on one thread.
+ * No-op on read-only mounts. */
+int apfsrw_freeze(apfsrw_mount *m);
+void apfsrw_thaw(apfsrw_mount *m);
 int apfsrw_get_statfs(apfsrw_mount *m, apfsrw_statfs *st);
 bool apfsrw_is_readwrite(apfsrw_mount *m);
 bool apfsrw_io_failed(apfsrw_mount *m);
