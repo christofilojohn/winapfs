@@ -28,8 +28,15 @@ if ($Phase -eq 'run') {
 	(Get-Item "$d\b.txt").LastWriteTime = [datetime]'2020-01-02'
 	if ([IO.File]::ReadAllText("$d\b.txt") -ne 'hello world') { Fail "write/append/rename/read" }
 
+	# .NET, not Get-Acl/Set-Acl: launched from pwsh (CI), Windows PowerShell may
+	# fail to autoload Microsoft.PowerShell.Security
+	function AclOf([string]$p) {
+		if (Test-Path $p -PathType Container) { return [IO.Directory]::GetAccessControl($p) }
+		return [IO.File]::GetAccessControl($p)
+	}
 	foreach ($p in "$d\b.txt", $d, "$Mount\") {
-		$acl = Get-Acl $p
+		$acl = AclOf $p
+		$acl = [pscustomobject]@{ Access = $acl.GetAccessRules($true, $true, [Security.Principal.NTAccount]) }
 		foreach ($r in $acl.Access) {
 			$rights = [int]$r.FileSystemRights
 			if ($rights -band 0x40000) { Fail "$p grants WRITE_DAC (ChangePermissions) to $($r.IdentityReference)" }
@@ -44,11 +51,11 @@ if ($Phase -eq 'run') {
 	}
 
 	# changing permissions is refused (nothing to store them in)
-	$acl = Get-Acl "$d\b.txt"
+	$acl = [IO.File]::GetAccessControl("$d\b.txt")
 	$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule('Everyone', 'FullControl', 'Allow')))
 	$refused = $false
-	try { Set-Acl "$d\b.txt" $acl } catch { $refused = $true }
-	if (-not $refused) { Fail "Set-Acl was accepted" }
+	try { [IO.File]::SetAccessControl("$d\b.txt", $acl) } catch { $refused = $true }
+	if (-not $refused) { Fail "changing the ACL was accepted" }
 
 	Remove-Item "$d\b.txt"
 	Remove-Item $d
