@@ -518,9 +518,15 @@ public:
 		return "";
 	}
 
-	std::string Verify(const std::string &uuid, std::string &out_lines)
+	// cancel: an event that ends the check early (service stop), or null.
+	std::string Verify(const std::string &uuid, std::string &out_lines, HANDLE cancel = nullptr)
 	{
 		out_lines.clear();
+		// One check at a time: any interactive user may ask, and each runs
+		// winapfs-fsck as SYSTEM over a whole disk.
+		std::unique_lock<std::mutex> one(m_verify_mutex, std::try_to_lock);
+		if (!one.owns_lock())
+			return "a disk check is already running";
 		std::string path;
 		int part = -1;
 		bool has_rw = false;
@@ -600,7 +606,8 @@ public:
 			CloseHandle(rd);
 		});
 
-		DWORD wait_rc = WaitForSingleObject(pi.hProcess, 60000);
+		HANDLE waits[] = { pi.hProcess, cancel };
+		DWORD wait_rc = WaitForMultipleObjects(cancel ? 2 : 1, waits, FALSE, 60000);
 		DWORD exit_code = 1;
 		if (wait_rc != WAIT_OBJECT_0)
 		{
@@ -609,7 +616,7 @@ public:
 			CloseHandle(pi.hThread);
 			CloseHandle(pi.hProcess);
 			reader.join();
-			return "winapfs-fsck timed out";
+			return wait_rc == WAIT_OBJECT_0 + 1 ? "the disk check was cancelled (service stopping)" : "winapfs-fsck timed out";
 		}
 		GetExitCodeProcess(pi.hProcess, &exit_code);
 		CloseHandle(pi.hThread);
@@ -933,6 +940,7 @@ private:
 	std::vector<std::string> m_images;
 	SERVICE_STATUS_HANDLE m_status;
 	std::mutex m_mutex;
+	std::mutex m_verify_mutex;   // one disk check at a time (Verify)
 	std::vector<std::unique_ptr<Disk>> m_disks;
 	std::set<std::string> m_ejected;   // disks ejected through the control pipe, until they go
 };
@@ -1004,9 +1012,20 @@ private:
 			HANDLE next = connected ? NewInstance() : INVALID_HANDLE_VALUE;
 			if (connected)
 			{
+				// at most kMaxWorkers clients at once; others are dropped (clients retry)
+				bool busy;
 				{
 					std::lock_guard<std::mutex> lock(m_workers_mutex);
-					m_active_workers++;
+					busy = m_active_workers >= kMaxWorkers;
+					if (!busy)
+						m_active_workers++;
+				}
+				if (busy)
+				{
+					DisconnectNamedPipe(h);
+					CloseHandle(h);
+					h = next;
+					continue;
 				}
 				std::thread([this, h] {
 					Serve(h);
@@ -1028,6 +1047,23 @@ private:
 			CloseHandle(h);
 	}
 
+	// Waits for an overlapped pipe operation, at most timeout_ms and never past
+	// service stop: a client that connects and then sends or reads nothing must
+	// not keep a worker (and with it service stop, which waits for the workers
+	// before the volumes are unmounted) forever. On timeout or stop the I/O is
+	// cancelled and false is returned with ERROR_OPERATION_ABORTED.
+	bool WaitIo(HANDLE h, OVERLAPPED &ov, DWORD &got, DWORD timeout_ms)
+	{
+		HANDLE waits[] = { ov.hEvent, m_stop };
+		DWORD w = WaitForMultipleObjects(2, waits, FALSE, timeout_ms);
+		if (w == WAIT_OBJECT_0)
+			return GetOverlappedResult(h, &ov, &got, FALSE) != 0;
+		CancelIoEx(h, &ov);
+		GetOverlappedResult(h, &ov, &got, TRUE);   // the cancelled I/O completes now
+		SetLastError(ERROR_OPERATION_ABORTED);
+		return false;
+	}
+
 	void Serve(HANDLE h)
 	{
 		constexpr size_t kMaxRequestBytes = 65536;
@@ -1045,7 +1081,7 @@ private:
 			DWORD e = ok ? 0 : GetLastError();
 			if (ok || e == ERROR_IO_PENDING || e == ERROR_MORE_DATA)
 			{
-				ok = GetOverlappedResult(h, &ov, &got, TRUE);
+				ok = WaitIo(h, ov, got, kIoTimeoutMs);
 				e = ok ? 0 : GetLastError();
 			}
 			if (got > kMaxRequestBytes || req.size() > kMaxRequestBytes - got)
@@ -1079,9 +1115,23 @@ private:
 			SecureClear(req);
 		}
 		DWORD done = 0;
-		if (!WriteFile(h, resp.data(), static_cast<DWORD>(resp.size()), nullptr, &ov) && GetLastError() == ERROR_IO_PENDING)
-			GetOverlappedResult(h, &ov, &done, TRUE);
-		FlushFileBuffers(h);
+		ResetEvent(ov.hEvent);
+		if (WriteFile(h, resp.data(), static_cast<DWORD>(resp.size()), nullptr, &ov) || GetLastError() == ERROR_IO_PENDING)
+		{
+			if (WaitIo(h, ov, done, kIoTimeoutMs))
+			{
+				// Let the client read the reply before the caller disconnects
+				// (DisconnectNamedPipe drops unread data). It closes its end
+				// when done, which fails this read with ERROR_BROKEN_PIPE.
+				// FlushFileBuffers did this before, but waited forever for a
+				// client that never reads.
+				char drain;
+				DWORD got = 0;
+				ResetEvent(ov.hEvent);
+				if (!ReadFile(h, &drain, 1, nullptr, &ov) && GetLastError() == ERROR_IO_PENDING)
+					WaitIo(h, ov, got, kIoTimeoutMs);
+			}
+		}
 		CloseHandle(ov.hEvent);
 	}
 
@@ -1102,7 +1152,7 @@ private:
 		else if (cmd == "eject" && f.size() >= 2)
 			err = m_mounter.Eject(f[1]);
 		else if (cmd == "verify" && f.size() >= 2)
-			err = m_mounter.Verify(f[1], out);
+			err = m_mounter.Verify(f[1], out, m_stop);
 		else if (cmd == "set" && f.size() >= 4)
 			err = m_mounter.Set(f[1], f[2], f[3]);
 		else if (cmd == "rescan")
@@ -1119,6 +1169,8 @@ private:
 	PSECURITY_DESCRIPTOR m_sd = nullptr;
 	HANDLE m_stop = nullptr;
 	std::thread m_thread;
+	static constexpr int kMaxWorkers = 32;            // clients served at once
+	static constexpr DWORD kIoTimeoutMs = 10000;      // per pipe read/write
 	std::mutex m_workers_mutex;
 	std::condition_variable m_workers_cv;
 	int m_active_workers = 0;

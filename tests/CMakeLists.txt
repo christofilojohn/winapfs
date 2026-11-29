@@ -291,6 +291,16 @@ add_test(NAME inodecache.small COMMAND apfsrw-bench ${pc_small} 20480 0 0 --smal
 set_tests_properties(inodecache.small PROPERTIES FIXTURES_REQUIRED inodecache FIXTURES_SETUP inodecache_done TIMEOUT 300)
 add_test(NAME inodecache_fsck COMMAND winapfs-fsck ${pc_small})
 set_tests_properties(inodecache_fsck PROPERTIES FIXTURES_REQUIRED inodecache_done)
+# reading a file while another thread shrinks it must not deadlock (readahead
+# folio locks vs. truncation under nx_big_sem); fails on the old engine at once
+set(rc_img ${CMAKE_CURRENT_BINARY_DIR}/race-truncate.img)
+add_test(NAME race_prepare COMMAND ${CMAKE_COMMAND} -E copy ${TD}/multivol.img ${rc_img})
+set_tests_properties(race_prepare PROPERTIES FIXTURES_SETUP race)
+add_test(NAME race.read_truncate COMMAND apfsrw-bench ${rc_img} 20480 0 0 --race 20)
+set_tests_properties(race.read_truncate PROPERTIES FIXTURES_REQUIRED race FIXTURES_SETUP race_done TIMEOUT 120
+	PASS_REGULAR_EXPRESSION "OK: no deadlock")
+add_test(NAME race_fsck COMMAND winapfs-fsck ${rc_img})
+set_tests_properties(race_fsck PROPERTIES FIXTURES_REQUIRED race_done)
 add_test(NAME pagecache_fsck.sparse COMMAND winapfs-fsck ${pc_sparse})
 add_test(NAME pagecache_fsck.reread COMMAND winapfs-fsck ${pc_reread})
 set_tests_properties(pagecache.sparse PROPERTIES FIXTURES_REQUIRED pagecache FIXTURES_SETUP pagecache_done TIMEOUT 300)
@@ -413,4 +423,9 @@ if(TARGET winapfs)
 		COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File ${CMAKE_CURRENT_SOURCE_DIR}/ctl_test.ps1
 			-Winapfs $<TARGET_FILE:winapfs> -Fsck $<TARGET_FILE:winapfs-fsck> -Testdata ${TD} -WorkDir ${CMAKE_CURRENT_BINARY_DIR})
 	set_tests_properties(service.control PROPERTIES RESOURCE_LOCK winfsp_mount PASS_REGULAR_EXPRESSION "OK: control pipe")
+	# an idle pipe client must not block service stop (and with it the unmount)
+	add_test(NAME service.idle_client
+		COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File ${CMAKE_CURRENT_SOURCE_DIR}/ctl_idle_test.ps1
+			-Winapfs $<TARGET_FILE:winapfs> -Testdata ${TD} -WorkDir ${CMAKE_CURRENT_BINARY_DIR})
+	set_tests_properties(service.idle_client PROPERTIES RESOURCE_LOCK winfsp_mount PASS_REGULAR_EXPRESSION "OK: idle client")
 endif()
