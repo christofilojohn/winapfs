@@ -17,6 +17,7 @@ int kshim_module_init(void);
 /* kshim */
 int kshim_bdev_register(const wchar_t *path, u64 offset, u64 size, bool writable, char *name, size_t name_size);
 void kshim_bdev_unregister(const char *name);
+bool kshim_bdev_io_failed(struct block_device *bdev);
 struct file_system_type *kshim_get_fs_type(const char *name);
 void kshim_deactivate_super(struct super_block *sb);
 void kshim_set_log_sink(void (*sink)(int level, const char *msg));
@@ -104,6 +105,11 @@ int apfsrw_sync(apfsrw_mount *m)
 bool apfsrw_is_readwrite(apfsrw_mount *m)
 {
 	return !sb_rdonly(m->sb);
+}
+
+bool apfsrw_io_failed(apfsrw_mount *m)
+{
+	return m && m->sb && kshim_bdev_io_failed(m->sb->s_bdev);
 }
 
 int apfsrw_get_statfs(apfsrw_mount *m, apfsrw_statfs *st)
@@ -240,6 +246,9 @@ int apfsrw_open(apfsrw_node *n, bool write, apfsrw_file **out)
 	if (write && sb_rdonly(i->i_sb))
 		return -EROFS;
 	af = calloc(1, sizeof(*af));
+	if (!af)
+		return -ENOMEM;
+	mutex_init(&af->ra_lock);
 	af->f.f_inode = i;
 	af->f.f_mapping = i->i_mapping;
 	af->f.f_op = i->i_fop;
@@ -269,15 +278,13 @@ int apfsrw_release(apfsrw_file *af)
 	return err;
 }
 
-int apfsrw_read(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *got)
+/* apfsrw_read with the inode lock held shared */
+static int read_locked(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *got)
 {
 	struct inode *i = af->f.f_inode;
 	u64 size = (u64)i_size_read(i);
 	u8 *out = buf;
 
-	*got = 0;
-	if (S_ISDIR(i->i_mode))
-		return -EISDIR;
 	if (off >= size)
 		return 0;
 	if (len > size - off)
@@ -285,25 +292,28 @@ int apfsrw_read(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *go
 
 	/*
 	 * Bring the range into the page cache with large device reads (the
-	 * driver's readahead op, batched by mpage_readahead), plus 1 MiB ahead for
+	 * driver's readahead op, batched by mpage_readahead), plus 4 MiB ahead for
 	 * a sequential reader; read_mapping_folio below then finds every page.
 	 */
 	{
-		const u64 window = 1u << 20;
+		const u64 window = 4u << 20;
 		u64 from = off, to = off + len;
+		mutex_lock(&af->ra_lock);
 		if (off == af->ra_next)
 			to = max(to, off + window);
 		if (to > size)
 			to = size;
 		if (off < af->ra_end && af->ra_end <= to && off + window >= af->ra_end)
 			from = af->ra_end;   /* the start was read ahead last time */
+		if (from < to)
+			af->ra_end = to;
+		af->ra_next = off + len;
+		mutex_unlock(&af->ra_lock);
 		if (from < to) {
 			pgoff_t first = (pgoff_t)(from >> PAGE_SHIFT);
 			pgoff_t last = (pgoff_t)((to - 1) >> PAGE_SHIFT);
 			kshim_file_readahead(af->f.f_mapping, &af->f, first, (unsigned long)(last - first + 1));
-			af->ra_end = to;
 		}
-		af->ra_next = off + len;
 	}
 
 	while (len > 0) {
@@ -321,6 +331,28 @@ int apfsrw_read(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *go
 		*got += n;
 	}
 	return 0;
+}
+
+/*
+ * Reads hold the inode lock shared; writes and truncation (apfsrw_write,
+ * apfsrw_setattr) hold it exclusively. Readahead locks new folios and then
+ * maps blocks, which takes nx_big_sem for read; a write or a truncation takes
+ * nx_big_sem (its transaction) and then folio locks. Without this common
+ * outer lock, a reader and a writer/truncation of the same file (two handles,
+ * or Defender scanning while Explorer overwrites it) could deadlock.
+ */
+int apfsrw_read(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *got)
+{
+	struct inode *i = af->f.f_inode;
+	int err;
+
+	*got = 0;
+	if (S_ISDIR(i->i_mode))
+		return -EISDIR;
+	inode_lock_shared(i);
+	err = read_locked(af, off, buf, len, got);
+	inode_unlock_shared(i);
+	return err;
 }
 
 /* ------------------------------------------------------------ directories */

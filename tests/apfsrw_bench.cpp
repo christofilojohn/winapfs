@@ -98,8 +98,11 @@ int wmain(int argc, wchar_t **argv)
 	int small_files = 0;   // --small N: N files of 16 KiB in one directory, rate per 1000
 	int rereads = 0;   // --reread N: write one file of <MiB>, then read it N times (page-cache churn in one mapping)
 	int sparse_gib = 0;   // --sparse G: read a G GiB sparse file once (ever-new pages in one mapping)
+	int race_secs = 0;    // --race S: read one file while another thread shrinks and rewrites it, S seconds
 	for (int i = 5; i + 1 < argc; i++)
 	{
+		if (wcscmp(argv[i], L"--race") == 0)
+			race_secs = _wtoi(argv[i + 1]);
 		if (wcscmp(argv[i], L"--files") == 0)
 			files = _wtoi(argv[i + 1]);
 		if (wcscmp(argv[i], L"--small") == 0)
@@ -182,6 +185,136 @@ int wmain(int argc, wchar_t **argv)
 		apfsrw_put(r);
 		apfsrw_unmount(m);
 		return rc;
+	}
+	if (race_secs > 0)
+	{
+		// Regression (PR #4 review, 2026-11-29): readahead locks new folios and
+		// then maps blocks (nx_big_sem shared); truncation and writes take
+		// nx_big_sem (their transaction) and then folio locks. A reader and a
+		// shrinker/writer of the same file could deadlock. Reads now hold the
+		// inode lock shared. A watchdog fails the run after 30 s without progress.
+		apfsrw_node *r = nullptr, *fn = nullptr;
+		apfsrw_root(m, &r);
+		apfsrw_unlink(r, "race.bin", 8);
+		if (apfsrw_create(r, "race.bin", 8, 0644, &fn))
+		{
+			fprintf(stderr, "create failed\n");
+			return 1;
+		}
+		const size_t file_bytes = 8u << 20;
+		std::vector<uint8_t> chunk(1u << 20, 0x7e);
+		auto fill = [&](apfsrw_file *wf) {
+			for (size_t off = 0; off < file_bytes; off += chunk.size())
+			{
+				size_t w = 0;
+				if (apfsrw_write(wf, off, chunk.data(), chunk.size(), &w))
+					return false;
+			}
+			return true;
+		};
+		{
+			apfsrw_file *wf = nullptr;
+			apfsrw_open(fn, true, &wf);
+			bool ok = fill(wf);
+			apfsrw_release(wf);
+			if (!ok)
+			{
+				fprintf(stderr, "initial write failed\n");
+				return 1;
+			}
+		}
+		static std::atomic<long> reads{ 0 }, shrinks{ 0 };
+		static std::atomic<bool> stop{ false }, failed{ false };
+		std::thread watchdog([] {
+			long last_r = -1, last_s = -1;
+			for (;;)
+			{
+				Sleep(30000);
+				if (stop)
+					return;
+				long r_now = reads, s_now = shrinks;
+				if (r_now == last_r || s_now == last_s)
+				{
+					fprintf(stderr, "FAIL: no progress for 30 s (reads %ld, shrinks %ld): deadlock\n", r_now, s_now);
+					fflush(stderr);
+					ExitProcess(3);
+				}
+				last_r = r_now;
+				last_s = s_now;
+			}
+		});
+		std::thread reader([&] {
+			std::vector<uint8_t> buf(256u << 10);
+			while (!stop)
+			{
+				apfsrw_file *rf = nullptr;   // a fresh handle: new readahead state each pass
+				if (apfsrw_open(fn, false, &rf))
+				{
+					failed = true;
+					break;
+				}
+				for (uint64_t off = 0; off < file_bytes && !stop; off += buf.size())
+				{
+					size_t got = 0;
+					if (apfsrw_read(rf, off, buf.data(), buf.size(), &got))
+					{
+						failed = true;
+						break;
+					}
+					for (size_t k = 0; k < got; k++)
+						if (buf[k] != 0x7e && buf[k] != 0)   // old data or a hole after a shrink
+						{
+							fprintf(stderr, "FAIL: read garbage at %llu\n", (unsigned long long)(off + k));
+							failed = true;
+							break;
+						}
+				}
+				apfsrw_release(rf);
+				reads++;
+			}
+		});
+		double end = Now() + race_secs;
+		while (Now() < end && !failed)
+		{
+			// Shrink (truncation drops the cached pages past the new end, under
+			// the transaction's nx_big_sem), then extend again as a hole: the
+			// reader's readahead creates and locks those pages and maps them
+			// (nx_big_sem shared) while the next shrink wants their locks.
+			// Every 16th round rewrites the data so there are blocks to free.
+			apfsrw_setattr_t sa = {};
+			sa.mask = APFSRW_SET_SIZE;
+			sa.size = (uint64_t)(shrinks % 7) << 20;   // 0..6 MiB
+			bool ok = apfsrw_setattr(fn, &sa) == 0;
+			sa.size = file_bytes;
+			ok = ok && apfsrw_setattr(fn, &sa) == 0;
+			if (ok && shrinks % 16 == 0)
+			{
+				apfsrw_file *wf = nullptr;
+				apfsrw_open(fn, true, &wf);
+				ok = fill(wf);
+				apfsrw_release(wf);
+			}
+			if (!ok)
+			{
+				failed = true;
+				break;
+			}
+			shrinks++;
+		}
+		stop = true;
+		reader.join();
+		watchdog.detach();
+		apfsrw_put(fn);
+		apfsrw_put(r);
+		apfsrw_unmount(m);
+		printf("%ld read passes, %ld shrink+rewrite rounds in %d s\n", (long)reads, (long)shrinks, race_secs);
+		if (failed)
+		{
+			fprintf(stderr, "FAIL: an operation failed\n");
+			return 1;
+		}
+		printf("OK: no deadlock\n");
+		return 0;
 	}
 	if (sparse_gib > 0)
 	{
