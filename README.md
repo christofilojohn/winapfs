@@ -78,7 +78,7 @@ no driver signing, nothing proprietary.
 |---|---|
 | Reading (files, metadata, xattrs, links, compression) | ✅ Stable, checked against manifests made on macOS |
 | Encrypted volumes | ✅ Read-only |
-| Writing to unencrypted volumes | 🧪 Experimental. Passes crash/consistency and 8-thread concurrent write tests, and a CI workflow sends 7 `winapfs`-written test images (`basic`, `casesensitive`, `compressed`, `conc-compressed`, `links`, `multivol`, `w5-multivol`) to macOS for Apple's `fsck_apfs -n -l` on every push to `main` (see its badge above). Writes to real disks have not been validated that way; physical-disk writes remain opt-in and experimental |
+| Writing to unencrypted volumes | 🧪 Experimental. Passes crash/consistency and 8-thread concurrent write tests, and **Apple's `fsck_apfs` finds every test image written by winapfs OK**: on every push to `main`, CI sends 9 winapfs-written images (including ones written during simulated crashes and on a full disk) to macOS, checks them with `fsck_apfs -n -l`, writes to them on macOS and checks them again (see the badge above; first passed 2026-11-29). Writes to real disks haven't been checked by Apple's tools yet, so physical-disk writes stay opt-in |
 | Writing to encrypted volumes, snapshots | ⏳ Planned |
 | Fusion drives, Time Machine and macOS system volumes (writing) | ⛔ Refused (read-only) |
 
@@ -182,7 +182,7 @@ flowchart LR
 
 ### Testing
 
-The test suite (155 tests, `ctest`) runs against disk images made on macOS by a
+The test suite (160 tests, `ctest`) runs against disk images made on macOS by a
 generator script (`testdata/generator`), with a manifest of every file's
 contents and metadata:
 
@@ -198,14 +198,15 @@ contents and metadata:
 - **crash tests** cut the power at evenly spread points during a write storm
   (including a simulated volatile disk cache) and require a clean `fsck` and
   the last synced state, intact;
-- regression tests for long copies, disk-full, memory bounds and the
-  installer's service;
+- regression tests for long copies, disk-full, memory bounds, deadlocks
+  (reading a file while it is truncated), permissions and the service;
 - **cross-OS macOS `fsck_apfs` validation** (`.github/workflows/fsck-apfs.yml`,
-  on every push to `main`): generates real macOS APFS images, runs the full 6-stage `ctest` suite
-  (155 tests) on Windows, then sends all 7 WinFsp-written images (`basic`,
-  `casesensitive`, `compressed`, `conc-compressed`, `links`, `multivol`,
-  `w5-multivol`) back to macOS to verify them with Apple's `fsck_apfs -n -l`
-  and read-only `hdiutil` mounts.
+  on every push to `main`): generates real macOS APFS images, runs the full
+  `ctest` suite on Windows, then sends the 9 images winapfs wrote (`basic`,
+  `casesensitive`, `compressed`, `conc-compressed`, `crash-basic`,
+  `full-basic`, `links`, `multivol`, `w5-multivol`) back to macOS: Apple's
+  `fsck_apfs -n -l` on each as winapfs left it, a read-write mount with a
+  full-tree checksum read and a write, then `fsck_apfs` again.
 
 ## Build from source
 

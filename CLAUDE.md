@@ -477,8 +477,8 @@ Windows; ACLs are still the fixed SD, W7).
 
 macOS `fsck_apfs` gate: **passed in CI on 2026-11-29** (fsck-apfs.yml run
 46271715855, macos-26 arm64). The workflow runs the whole suite on Windows,
-then checks 7 winapfs-written images (basic, casesensitive, compressed,
-conc-compressed, crash-basic, full-basic, multivol + w5-multivol; "last
+then checks 9 winapfs-written images (basic, casesensitive, compressed,
+conc-compressed, crash-basic, full-basic, links, multivol, w5-multivol; "last
 modified by linux-apfs") with Apple's `fsck_apfs -n -l` before macOS touches
 them, mounts them read-write on macOS, compares a full-tree checksum read,
 writes, and runs `fsck_apfs` again: all OK. Still not validated with Apple's
