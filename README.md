@@ -78,7 +78,7 @@ no driver signing, nothing proprietary.
 |---|---|
 | Reading (files, metadata, xattrs, links, compression) | ✅ Stable, checked against manifests made on macOS |
 | Encrypted volumes | ✅ Read-only |
-| Writing to unencrypted volumes | 🧪 Experimental. Passes crash/consistency and 8-thread concurrent write tests, and 7 `winapfs`-written test images (`basic`, `casesensitive`, `compressed`, `conc-compressed`, `links`, `multivol`, `w5-multivol`) are validated in CI with Apple's `fsck_apfs -n -l` and macOS read-only mounts; physical-disk writes remain opt-in and experimental |
+| Writing to unencrypted volumes | 🧪 Experimental. Passes crash/consistency and 8-thread concurrent write tests, and a CI workflow sends 7 `winapfs`-written test images (`basic`, `casesensitive`, `compressed`, `conc-compressed`, `links`, `multivol`, `w5-multivol`) to macOS for Apple's `fsck_apfs -n -l` on every push to `main` (see its badge above). Writes to real disks have not been validated that way; physical-disk writes remain opt-in and experimental |
 | Writing to encrypted volumes, snapshots | ⏳ Planned |
 | Fusion drives, Time Machine and macOS system volumes (writing) | ⛔ Refused (read-only) |
 
@@ -200,8 +200,8 @@ contents and metadata:
   the last synced state, intact;
 - regression tests for long copies, disk-full, memory bounds and the
   installer's service;
-- **cross-OS macOS `fsck_apfs` validation** (`.github/workflows/fsck-apfs.yml`):
-  generates real macOS APFS images, runs the full 6-stage `ctest` suite
+- **cross-OS macOS `fsck_apfs` validation** (`.github/workflows/fsck-apfs.yml`,
+  on every push to `main`): generates real macOS APFS images, runs the full 6-stage `ctest` suite
   (155 tests) on Windows, then sends all 7 WinFsp-written images (`basic`,
   `casesensitive`, `compressed`, `conc-compressed`, `links`, `multivol`,
   `w5-multivol`) back to macOS to verify them with Apple's `fsck_apfs -n -l`
@@ -254,8 +254,9 @@ documents the on-disk format.
 
 winapfs is experimental software provided **"as is", without warranty of any
 kind**, express or implied, including fitness for a particular purpose. Writing
-to APFS volumes is experimental (cross-OS CI validates written test images
-against Apple's `fsck_apfs`, while real-world disk testing is ongoing); reading
+to APFS volumes is experimental: a CI workflow checks test images written by
+winapfs with Apple's `fsck_apfs`, but writes to real disks have not been
+validated by Apple's tools; reading
 has been tested extensively, but no file system driver is free of bugs. **You
 use winapfs at your own risk**: the authors and contributors are not liable for any loss or corruption of data, or any other damage, arising
 from its use (GPL-2.0, sections 11 and 12). Keep backups, eject disks properly
