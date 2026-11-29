@@ -89,9 +89,15 @@ if ($Phase -eq 'inner') {
 	Check ((Ctl @('set', 'Basic', 'DriveLetter', $v['VolA'].Letter)).Code -ne 0) "in-use DriveLetter is rejected"
 	Check ((Ctl @('set', 'Basic', 'DriveLetter', 'ZZ')).Code -ne 0) "malformed DriveLetter is rejected"
 
+	# the logo as the drive icon while mounted (test mode: HKCU\Software\winapfs-test\DriveIcons)
+	$volcLetter = $v['VolC'].Letter.Substring(0, 1)
+	$iconKey = "HKCU:\Software\winapfs-test\DriveIcons\$volcLetter\DefaultIcon"
+	$icon = (Get-ItemProperty $iconKey -ErrorAction SilentlyContinue).'(default)'
+	Check ($icon -like '*winapfs.exe,0') "VolC's drive letter has the winapfs icon ($icon)"
 	Check ((Ctl @('unmount', 'VolC')).Code -eq 0) "unmount VolC"
 	$v = Vols
 	Check ($v['VolC'].State -eq 'unmounted' -and $v['VolC'].Letter -eq '-') "VolC shows as unmounted"
+	Check (-not (Test-Path "HKCU:\Software\winapfs-test\DriveIcons\$volcLetter")) "its drive icon entry is removed"
 	Check ((Ctl @('rescan')).Code -eq 0 -and (Vols)['VolC'].State -eq 'unmounted') "a rescan leaves it unmounted"
 	Check ((Ctl @('mount', 'VolC')).Code -eq 0 -and (Vols)['VolC'].State -eq 'mounted') "mount VolC again"
 

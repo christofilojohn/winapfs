@@ -137,6 +137,97 @@ std::wstring VolKey(const std::string &uuid)
 	return L"Volumes\\" + Utf8ToWide(uuid);
 }
 
+// ---------------------------------------------------------------- drive icons
+
+// Explorer shows a drive letter with the icon in
+// HKLM\...\Explorer\DriveIcons\<letter>\DefaultIcon. APFS drives get the logo
+// (winapfs.exe's icon) while mounted. Only entries winapfs made are ever
+// changed or removed (an icon the user set for that letter is left alone).
+// Tests (WINAPFS_CONFIG_HKCU) use HKCU\Software\winapfs-test\DriveIcons.
+struct DriveIconPlace
+{
+	HKEY root = HKEY_LOCAL_MACHINE;
+	std::wstring base = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\DriveIcons";
+	DriveIconPlace()
+	{
+		wchar_t v[8];
+		if (GetEnvironmentVariableW(L"WINAPFS_CONFIG_HKCU", v, 8))
+		{
+			root = HKEY_CURRENT_USER;
+			base = L"Software\\winapfs-test\\DriveIcons";
+		}
+	}
+};
+
+std::wstring OurDriveIconValue()
+{
+	wchar_t exe[MAX_PATH];
+	DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	if (!n || n >= MAX_PATH)
+		return L"";
+	return std::wstring(exe, n) + L",0";
+}
+
+// The DefaultIcon of a letter, or "" if none.
+std::wstring DriveIconValue(const DriveIconPlace &p, wchar_t letter)
+{
+	std::wstring key = p.base + L"\\" + letter + L"\\DefaultIcon";
+	wchar_t buf[MAX_PATH + 16];
+	DWORD size = sizeof(buf);
+	if (RegGetValueW(p.root, key.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS)
+		return buf;
+	return L"";
+}
+
+// Sets the icon for one mount; removes it when the mount goes away.
+class DriveIcon
+{
+public:
+	explicit DriveIcon(wchar_t letter) : m_letter(static_cast<wchar_t>(towupper(letter)))
+	{
+		std::wstring ours = OurDriveIconValue();
+		std::wstring cur = DriveIconValue(m_place, m_letter);
+		if (ours.empty() || (!cur.empty() && _wcsicmp(cur.c_str(), ours.c_str()) != 0))
+			return;   // the user's own icon for this letter
+		HKEY k;
+		std::wstring key = m_place.base + L"\\" + m_letter + L"\\DefaultIcon";
+		if (RegCreateKeyExW(m_place.root, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+			return;   // not allowed (unelevated debug runs): no icon
+		m_owned = RegSetValueExW(k, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE *>(ours.c_str()),
+			static_cast<DWORD>((ours.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+		RegCloseKey(k);
+	}
+	~DriveIcon()
+	{
+		if (m_owned)
+			Remove(m_place, m_letter);
+	}
+	DriveIcon(const DriveIcon &) = delete;
+	DriveIcon &operator=(const DriveIcon &) = delete;
+
+	// Removes a letter's icon entry if winapfs made it.
+	static void Remove(const DriveIconPlace &p, wchar_t letter)
+	{
+		std::wstring ours = OurDriveIconValue();
+		std::wstring cur = DriveIconValue(p, letter);
+		if (!ours.empty() && _wcsicmp(cur.c_str(), ours.c_str()) == 0)
+			RegDeleteTreeW(p.root, (p.base + L"\\" + letter).c_str());
+	}
+
+	// Entries left by a service that was killed: at start, nothing is mounted yet.
+	static void RemoveStale()
+	{
+		DriveIconPlace p;
+		for (wchar_t c = L'A'; c <= L'Z'; c++)
+			Remove(p, c);
+	}
+
+private:
+	DriveIconPlace m_place;
+	wchar_t m_letter;
+	bool m_owned = false;
+};
+
 // ---------------------------------------------------------------- logging
 
 HANDLE g_event_source = nullptr;
@@ -684,6 +775,7 @@ private:
 	{
 		std::string uuid, name;
 		std::shared_ptr<ApfsFs> fs;   // shared: Verify keeps frozen volumes alive
+		std::shared_ptr<DriveIcon> icon;   // the logo on the drive letter, while mounted
 	};
 	struct VolStatus
 	{
@@ -932,6 +1024,8 @@ private:
 		mo.hide_dotfiles = m_cfg.Dword(sub, L"HideDotfiles", m_cfg.Dword(L"", L"HideDotfiles", 1)) != 0;
 		std::unique_ptr<ApfsFs> fs(new ApfsFs(std::move(vol), mo));
 		wchar_t mp[] = { letter, L':', 0 };
+		// before the drive appears, so Explorer shows it with the icon at once
+		auto icon = std::make_shared<DriveIcon>(letter);
 		NTSTATUS r = fs->Start(mp);
 		if (!NT_SUCCESS(r))
 		{
@@ -948,7 +1042,7 @@ private:
 		Log(2, "mounted %s at %ls (%s) from %s", vi.name.c_str(), fs->MountPoint().c_str(), writable ? "read-write" : "read-only", disk.path.c_str());
 		s.state = "mounted";
 		s.note = rw && !writable ? "read-only: " + rw_problem : "";
-		disk.mounts.push_back(Mounted{ vi.uuid, vi.name, std::move(fs) });
+		disk.mounts.push_back(Mounted{ vi.uuid, vi.name, std::move(fs), std::move(icon) });
 		return true;
 	}
 
@@ -1306,6 +1400,7 @@ void WINAPI ServiceMain(DWORD, LPWSTR *)
 
 	Config cfg;
 	{
+		DriveIcon::RemoveStale();   // left by a service that was killed
 		AutoMounter m(cfg, {}, g_status);
 		{
 			std::lock_guard<std::mutex> lock(g_mounter_mutex);
@@ -1388,6 +1483,7 @@ int Debug(const std::vector<std::wstring> &args)
 		return 1;
 	}
 	Config cfg;
+	DriveIcon::RemoveStale();
 	AutoMounter m(cfg, images, nullptr);
 	ControlServer control(m, kDebugPipe, nullptr);
 	m.Scan();
