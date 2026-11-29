@@ -636,6 +636,39 @@ Long copy sessions (user report 2026-11-17: "freezes and slows to almost 0"):
    256 MB ceiling). Through the mount, 40,000 CopyFile'd files: flat ~290 MB,
    ~2,700 files/s (was ~1,950 and +1 KB/file). Test: `inodecache.small`
    (bench `--small 30000` fails above 16384 cached mappings after a sync).
+9. **Next-fit allocation** (spaceman.c, see the patch list above).
+
+### 2026-11-29: hardening after merging the FOLKGG work (PR #4)
+
+- **Antivirus retries**: on the developer's PC (Malwarebytes installed
+  2026-11-17), freshly written images were intermittently refused for a moment
+  (CreateFile/ReadFile/WriteFile/FlushFileBuffers: access denied); with the
+  fatal-I/O latch one hiccup blocked writes for the session and 5-8 tests
+  failed per run. kshim_bdev.c, ApfsLib's DeviceWinFile, fsck's compat.c and
+  the test tools retry access-denied/sharing/lock violations (25 ms doubling,
+  ~1.6 s) before failing; positional I/O and flushes are idempotent.
+- **Verify Disk** (`ctl verify`): `apfsrw_freeze`/`apfsrw_thaw` sync and then
+  hold the container's nx_big_sem shared, so no transaction commits (the
+  engine writes only at commit) and the disk stays at its last checkpoint while
+  fsck reads it; counted per container, same thread. The service keeps frozen
+  mounts alive (`Mounted::fs` is a shared_ptr) and refuses user
+  mount/unmount/eject/set on that disk meanwhile (`BusyReason`).
+- **Drive icon**: each service mount sets `HKLM\...\Explorer\DriveIcons\<L>\
+  DefaultIcon` = winapfs.exe,0 before the drive appears and removes it with the
+  mount (`DriveIcon`, only entries pointing at winapfs.exe; stale ones at start).
+  Explorer change notifications already work through WinFsp (tested with a
+  FileSystemWatcher: creates, writes, renames, deletes reported as on NTFS).
+- **Updates**: the tray's automatic check is opt-in (HKCU\Software\winapfs\Tray
+  AutoUpdateCheck); installers are only run if the release's SHA256SUMS lists
+  them with a matching SHA-256 (installer\build.ps1 writes dist\SHA256SUMS; the
+  CI release job attaches it). CI: build.yml read-only except the tag-only
+  release job; WinFsp MSI pinned by SHA-256 and Authenticode-checked.
+- **Control pipe** (PR #4 fix): pipe I/O times out (10 s) and is cancelled at
+  service stop; ≤ 32 clients; one Verify at a time. `service.idle_client`.
+- **Reads hold the inode lock shared** (PR #4 fix): read vs. truncate/write
+  deadlock; `race.read_truncate` (`apfsrw-bench --race`).
+- The fsck-apfs workflow requires every CTest test to be in one of its stage
+  regexes: add new test name prefixes there.
 Profiling: `WINAPFS_PROFILE=1` samples every winapfs thread (~1 ms) and prints
 the hottest functions at exit (Profiler.cpp), plus listings per pid.
 `apfsrw-bench ... --files N --small KiB` measures engine file creation.
