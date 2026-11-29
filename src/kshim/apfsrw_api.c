@@ -278,15 +278,13 @@ int apfsrw_release(apfsrw_file *af)
 	return err;
 }
 
-int apfsrw_read(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *got)
+/* apfsrw_read with the inode lock held shared */
+static int read_locked(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *got)
 {
 	struct inode *i = af->f.f_inode;
 	u64 size = (u64)i_size_read(i);
 	u8 *out = buf;
 
-	*got = 0;
-	if (S_ISDIR(i->i_mode))
-		return -EISDIR;
 	if (off >= size)
 		return 0;
 	if (len > size - off)
@@ -333,6 +331,28 @@ int apfsrw_read(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *go
 		*got += n;
 	}
 	return 0;
+}
+
+/*
+ * Reads hold the inode lock shared; writes and truncation (apfsrw_write,
+ * apfsrw_setattr) hold it exclusively. Readahead locks new folios and then
+ * maps blocks, which takes nx_big_sem for read; a write or a truncation takes
+ * nx_big_sem (its transaction) and then folio locks. Without this common
+ * outer lock, a reader and a writer/truncation of the same file (two handles,
+ * or Defender scanning while Explorer overwrites it) could deadlock.
+ */
+int apfsrw_read(apfsrw_file *af, uint64_t off, void *buf, size_t len, size_t *got)
+{
+	struct inode *i = af->f.f_inode;
+	int err;
+
+	*got = 0;
+	if (S_ISDIR(i->i_mode))
+		return -EISDIR;
+	inode_lock_shared(i);
+	err = read_locked(af, off, buf, len, got);
+	inode_unlock_shared(i);
+	return err;
 }
 
 /* ------------------------------------------------------------ directories */
