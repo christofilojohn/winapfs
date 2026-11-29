@@ -630,7 +630,17 @@ int wmain(int argc, wchar_t **wargv)
 	}
 	std::set<std::string> fields = ParseFields(fields_s);
 
-	std::ifstream mf(Utf8ToWide(manifest));
+	// antivirus can block a file for a moment right after another tool wrote
+	// near it: retry the open with a backoff
+	std::ifstream mf;
+	for (int attempt = 0; attempt < 7; attempt++)
+	{
+		mf.clear();
+		mf.open(Utf8ToWide(manifest));
+		if (mf)
+			break;
+		Sleep(25u << attempt);
+	}
 	if (!mf)
 	{
 		fprintf(stderr, "cannot read %s\n", manifest.c_str());

@@ -56,10 +56,18 @@ int kfsck_open(const char *path, int flags, ...)
 		errno = ENAMETOOLONG;
 		return -1;
 	}
-	h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
-	if (h == INVALID_HANDLE_VALUE) {
-		errno = GetLastError() == ERROR_ACCESS_DENIED ? EACCES : ENOENT;
-		return -1;
+	/* antivirus/indexers can block a freshly written image for a moment: retry */
+	for (int attempt = 0;; attempt++) {
+		DWORD e;
+		h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
+		if (h != INVALID_HANDLE_VALUE)
+			break;
+		e = GetLastError();
+		if ((e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION) || attempt >= 6) {
+			errno = e == ERROR_ACCESS_DENIED ? EACCES : ENOENT;
+			return -1;
+		}
+		Sleep(25u << attempt);
 	}
 	for (fd = 3; fd < MAX_FDS; fd++) {
 		if (!g_fds[fd]) {
@@ -129,7 +137,16 @@ ssize_t kfsck_pread(int fd, void *buf, size_t count, off_t offset)
 		unsigned long long from, to;
 		ov.Offset = (DWORD)a_start;
 		ov.OffsetHigh = (DWORD)(a_start >> 32);
-		if (!ReadFile(h, bounce, chunk, &got, &ov) && GetLastError() != ERROR_HANDLE_EOF)
+		BOOL ok = ReadFile(h, bounce, chunk, &got, &ov);
+		/* retry reads an antivirus scan blocks for a moment */
+		for (int attempt = 0; !ok && attempt < 6; attempt++) {
+			DWORD e = GetLastError();
+			if (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION)
+				break;
+			Sleep(25u << attempt);
+			ok = ReadFile(h, bounce, chunk, &got, &ov);
+		}
+		if (!ok && GetLastError() != ERROR_HANDLE_EOF)
 			break;
 		if (got == 0)
 			break;

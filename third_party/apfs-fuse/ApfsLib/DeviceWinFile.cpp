@@ -42,10 +42,20 @@ bool DeviceWinFile::Open(const char * name)
 	std::vector<wchar_t> wname(wlen);
 	MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wname.data(), wlen);
 
-	m_file = CreateFileW(wname.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
-	if (m_file == INVALID_HANDLE_VALUE)
-		return false;
+	// winapfs: antivirus/indexers can block a freshly written image for a
+	// moment (access denied / sharing violation); retry with a backoff.
+	for (int attempt = 0;; attempt++)
+	{
+		m_file = CreateFileW(wname.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
+		if (m_file != INVALID_HANDLE_VALUE)
+			break;
+		DWORD e = GetLastError();
+		if ((e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION) || attempt >= 6)
+			return false;
+		Sleep(25u << attempt);
+		SetLastError(e);
+	}
 
 	LARGE_INTEGER size;
 	if (!GetFileSizeEx(m_file, &size))
@@ -81,7 +91,21 @@ bool DeviceWinFile::Read(void *data, uint64_t offs, uint64_t len)
 		ov.Offset = static_cast<DWORD>(offs);
 		ov.OffsetHigh = static_cast<DWORD>(offs >> 32);
 
-		if (!ReadFile(m_file, p, chunk, &nread, &ov) || nread != chunk)
+		BOOL ok = ReadFile(m_file, p, chunk, &nread, &ov);
+		// winapfs: retry reads an antivirus scan blocks for a moment
+		for (int attempt = 0; !ok && attempt < 6; attempt++)
+		{
+			DWORD e = GetLastError();
+			if (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION)
+				break;
+			Sleep(25u << attempt);
+			nread = 0;
+			ov = {};
+			ov.Offset = static_cast<DWORD>(offs);
+			ov.OffsetHigh = static_cast<DWORD>(offs >> 32);
+			ok = ReadFile(m_file, p, chunk, &nread, &ov);
+		}
+		if (!ok || nread != chunk)
 			return false;
 
 		p += nread;

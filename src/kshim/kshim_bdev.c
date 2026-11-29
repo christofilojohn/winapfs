@@ -46,6 +46,31 @@ static volatile LONG64 g_reads, g_read_bytes, g_writes, g_write_bytes;
 extern volatile LONG64 g_ra_pieces;   /* kshim_pagecache.c */
 static SRWLOCK g_bdev_lock = SRWLOCK_INIT;
 
+/*
+ * Antivirus and indexers briefly hold or block a file they are scanning
+ * (seen 2026-11-29 on the developer's PC, Malwarebytes installed, on freshly
+ * written disk images: ReadFile, WriteFile, FlushFileBuffers and CreateFile
+ * failing with access denied for a moment).
+ * Those errors are retried with a backoff (25 ms doubling, ~1.6 s in all)
+ * before they count: positional reads and writes and flushes are idempotent.
+ * Before, one such hiccup latched the device as failed for the session.
+ */
+#define KSHIM_TRANSIENT_RETRIES	6
+
+static bool kshim_transient_win32(DWORD e)
+{
+	return e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION;
+}
+
+static volatile LONG g_retry_notes;
+
+static void kshim_note_retry(const char *dev, const char *what, DWORD e)
+{
+	/* the first few, then quiet: a busy scanner can cause many */
+	if (InterlockedIncrement(&g_retry_notes) <= 5)
+		pr_warn("kshim %s: %s blocked (win32 %lu), retrying\n", dev, what, (unsigned long)e);
+}
+
 static int win32_err_to_errno(DWORD e)
 {
 	switch (e) {
@@ -99,10 +124,21 @@ int kshim_bdev_register(const wchar_t *path, u64 offset, u64 size, bool writable
 	}
 	ReleaseSRWLockExclusive(&g_bdev_lock);
 
-	h = CreateFileW(path, GENERIC_READ | (writable ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
-			NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS, NULL);
-	if (h == INVALID_HANDLE_VALUE)
-		return win32_err_to_errno(GetLastError());
+	{
+		int attempt;
+		DWORD e = 0;
+		for (attempt = 0;; attempt++) {
+			h = CreateFileW(path, GENERIC_READ | (writable ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
+					NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS, NULL);
+			if (h != INVALID_HANDLE_VALUE)
+				break;
+			e = GetLastError();
+			if (!kshim_transient_win32(e) || attempt >= KSHIM_TRANSIENT_RETRIES)
+				return win32_err_to_errno(e);
+			kshim_note_retry("open", "CreateFile", e);
+			Sleep(25u << attempt);
+		}
+	}
 
 	if (!size) {
 		LARGE_INTEGER sz;
@@ -291,23 +327,33 @@ static int io(struct block_device *bdev, bool write, u64 off, void *buf, size_t 
 		return -ENOMEM;
 
 	while (len > 0) {
-		OVERLAPPED ov = { 0 };
-		DWORD chunk = len > (1u << 30) ? (1u << 30) : (DWORD)len, done = 0;
-		BOOL ok;
+		DWORD chunk = len > (1u << 30) ? (1u << 30) : (DWORD)len, done = 0, we = 0;
+		int attempt;
 
-		ov.Offset = (DWORD)off;
-		ov.OffsetHigh = (DWORD)(off >> 32);
-		ov.hEvent = t_event;
-		ok = write ? WriteFile(b->h, p, chunk, NULL, &ov) : ReadFile(b->h, p, chunk, NULL, &ov);
-		if (!ok && GetLastError() != ERROR_IO_PENDING) {
-			DWORD we = GetLastError();
-			if (write && InterlockedExchange(&b->io_failed, 1) == 0)
-				pr_err("kshim %s: write I/O error (win32 %lu), blocking further writes\n", b->bdev.bd_name, (unsigned long)we);
-			return -EIO;
-		}
-		ok = GetOverlappedResult(b->h, &ov, &done, TRUE);
-		if (!ok || done != chunk) {
-			DWORD we = GetLastError();
+		for (attempt = 0;; attempt++) {
+			OVERLAPPED ov = { 0 };
+			BOOL ok;
+
+			ov.Offset = (DWORD)off;
+			ov.OffsetHigh = (DWORD)(off >> 32);
+			ov.hEvent = t_event;
+			done = 0;
+			ok = write ? WriteFile(b->h, p, chunk, NULL, &ov) : ReadFile(b->h, p, chunk, NULL, &ov);
+			we = ok ? 0 : GetLastError();
+			if (ok || we == ERROR_IO_PENDING) {
+				ok = GetOverlappedResult(b->h, &ov, &done, TRUE);
+				we = ok ? 0 : GetLastError();
+			}
+			if (ok && done == chunk)
+				break;
+			if (ok)
+				we = ERROR_HANDLE_EOF;	/* short transfer */
+			/* positional I/O is idempotent: repeat it while the file is briefly locked */
+			if (kshim_transient_win32(we) && attempt < KSHIM_TRANSIENT_RETRIES) {
+				kshim_note_retry(b->bdev.bd_name, write ? "write" : "read", we);
+				Sleep(25u << attempt);
+				continue;
+			}
 			if (write && InterlockedExchange(&b->io_failed, 1) == 0)
 				pr_err("kshim %s: write I/O error (win32 %lu), blocking further writes\n", b->bdev.bd_name, (unsigned long)we);
 			return -EIO;
@@ -479,11 +525,22 @@ int kshim_bdev_flush(struct block_device *bdev)
 		crash_apply(bdev, false);
 		ReleaseSRWLockExclusive(&g_crash.lock);
 	}
-	if (!FlushFileBuffers(b->h)) {
-		DWORD we = GetLastError();
-		if (InterlockedExchange(&b->io_failed, 1) == 0)
-			pr_err("kshim %s: flush barrier failed (win32 %lu), blocking further writes\n", b->bdev.bd_name, (unsigned long)we);
-		return -EIO;
+	{
+		int attempt;
+		for (attempt = 0;; attempt++) {
+			DWORD we;
+			if (FlushFileBuffers(b->h))
+				break;
+			we = GetLastError();
+			if (kshim_transient_win32(we) && attempt < KSHIM_TRANSIENT_RETRIES) {
+				kshim_note_retry(b->bdev.bd_name, "flush", we);
+				Sleep(25u << attempt);
+				continue;
+			}
+			if (InterlockedExchange(&b->io_failed, 1) == 0)
+				pr_err("kshim %s: flush barrier failed (win32 %lu), blocking further writes\n", b->bdev.bd_name, (unsigned long)we);
+			return -EIO;
+		}
 	}
 	return 0;
 }

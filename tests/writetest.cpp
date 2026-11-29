@@ -32,6 +32,39 @@
 #include <string>
 #include <vector>
 
+// Antivirus can block a file for a moment right after it was written (seen on
+// a PC with Malwarebytes: test images denied on open): retry with a backoff.
+static bool TransientWin32(DWORD e)
+{
+	return e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION;
+}
+
+static void OpenRetry(std::ifstream &f, const std::wstring &path)
+{
+	for (int attempt = 0; attempt < 7; attempt++)
+	{
+		f.clear();
+		f.open(path);
+		if (f)
+			return;
+		Sleep(25u << attempt);
+	}
+}
+
+static BOOL CopyFileRetry(const wchar_t *from, const wchar_t *to)
+{
+	for (int attempt = 0;; attempt++)
+	{
+		if (CopyFileW(from, to, FALSE))
+			return TRUE;
+		DWORD e = GetLastError();
+		if (!TransientWin32(e) || attempt >= 6)
+			return FALSE;
+		Sleep(25u << attempt);
+		SetLastError(e);
+	}
+}
+
 using namespace winapfs;
 using json = nlohmann::json;
 
@@ -1141,7 +1174,8 @@ void SaveModel(const std::wstring &file)
 
 bool LoadModel(const std::wstring &file)
 {
-	std::ifstream in(file);
+	std::ifstream in;
+	OpenRetry(in, file);
 	if (!in)
 		return false;
 	json doc = json::parse(in);
@@ -1377,14 +1411,20 @@ int wmain(int argc, wchar_t **argv)
 		return g_failures ? 1 : 0;
 	}
 
-	if ((mode == ENGINE || mode == CRASH) && !CopyFileW(args[1].c_str(), w_work.c_str(), FALSE))
+	if ((mode == ENGINE || mode == CRASH) && !CopyFileRetry(args[1].c_str(), w_work.c_str()))
 	{
 		fprintf(stderr, "cannot copy image (error %lu)\n", GetLastError());
 		return 2;
 	}
 
 	// the untouched state, from the manifest
-	std::ifstream mf(w_manifest);
+	std::ifstream mf;
+	OpenRetry(mf, w_manifest);
+	if (!mf)
+	{
+		fprintf(stderr, "cannot read manifest\n");
+		return 2;
+	}
 	json doc = json::parse(mf);
 	for (const auto &j : doc["entries"])
 	{
