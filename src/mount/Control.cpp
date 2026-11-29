@@ -29,6 +29,42 @@ struct SecretStringGuard
 const wchar_t *const kServicePipe = L"\\\\.\\pipe\\winapfs";
 const wchar_t *const kDebugPipe = L"\\\\.\\pipe\\winapfs-debug";
 
+// 0x12018b = FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES (no
+// FILE_APPEND_DATA, which is FILE_CREATE_PIPE_INSTANCE on a pipe)
+const wchar_t *const kServicePipeSddl = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12018b;;;IU)";
+const unsigned long kPipeClientAccess = GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES;
+
+bool PipeServedByService(void *pipe, std::string &why)
+{
+	ULONG server_pid = 0;
+	if (!GetNamedPipeServerProcessId(static_cast<HANDLE>(pipe), &server_pid))
+	{
+		why = "cannot identify the control pipe's server (error " + std::to_string(GetLastError()) + ")";
+		return false;
+	}
+	SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+	SC_HANDLE svc = scm ? OpenServiceW(scm, L"winapfs", SERVICE_QUERY_STATUS) : nullptr;
+	SERVICE_STATUS_PROCESS st = {};
+	DWORD need = 0;
+	bool ok = svc && QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<BYTE *>(&st), sizeof(st), &need) &&
+	          st.dwCurrentState == SERVICE_RUNNING;
+	if (svc)
+		CloseServiceHandle(svc);
+	if (scm)
+		CloseServiceHandle(scm);
+	if (!ok)
+	{
+		why = "the winapfs service is not running";
+		return false;
+	}
+	if (st.dwProcessId != server_pid)
+	{
+		why = "the control pipe is not served by the winapfs service (another program holds its name); nothing was sent";
+		return false;
+	}
+	return true;
+}
+
 std::wstring DefaultControlPipe()
 {
 	wchar_t buf[256];
@@ -57,7 +93,7 @@ int ControlRequest(const std::wstring &pipe, const std::string &request, std::ve
 	HANDLE h = INVALID_HANDLE_VALUE;
 	for (int attempt = 0; attempt < 20 && h == INVALID_HANDLE_VALUE; attempt++)
 	{
-		h = CreateFileW(pipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		h = CreateFileW(pipe.c_str(), kPipeClientAccess, 0, nullptr, OPEN_EXISTING, 0, nullptr);
 		if (h != INVALID_HANDLE_VALUE)
 			break;
 		DWORD e = GetLastError();
@@ -81,6 +117,12 @@ int ControlRequest(const std::wstring &pipe, const std::string &request, std::ve
 	if (h == INVALID_HANDLE_VALUE)
 	{
 		err = "the winapfs service is busy";
+		return 2;
+	}
+	// the real service pipe: only talk to the winapfs service itself
+	if (_wcsicmp(pipe.c_str(), kServicePipe) == 0 && !PipeServedByService(h, err))
+	{
+		CloseHandle(h);
 		return 2;
 	}
 	DWORD mode = PIPE_READMODE_MESSAGE;

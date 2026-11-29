@@ -232,6 +232,16 @@ ApfsVolume *ApfsContainer::GetVolume(unsigned int fsid, const std::string &passp
 		vol = nullptr;
 	}
 
+	// winapfs: don't keep the passphrase for the container's lifetime; the
+	// volume has its key now (it is only needed while Init/MountSnapshot run)
+	if (!m_passphrase.empty())
+	{
+		volatile char *p = &m_passphrase[0];
+		for (size_t i = 0; i < m_passphrase.size(); i++)
+			p[i] = 0;
+		m_passphrase.clear();
+	}
+
 	return vol;
 }
 

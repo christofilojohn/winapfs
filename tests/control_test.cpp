@@ -9,6 +9,7 @@
 #include "Updater.h"
 
 #include <Windows.h>
+#include <sddl.h>
 
 #include <cstdio>
 #include <string>
@@ -97,6 +98,60 @@ int main()
 		Check(winapfs::Sha256File(path) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
 			"Sha256File(\"abc\") is the FIPS 180-2 test vector");
 		DeleteFileW(path);
+	}
+
+	// ---- the service pipe's DACL: interactive users may connect, not serve
+	{
+		PSECURITY_DESCRIPTOR sd = nullptr;
+		bool parsed = ConvertStringSecurityDescriptorToSecurityDescriptorW(winapfs::kServicePipeSddl, SDDL_REVISION_1, &sd, nullptr) != 0;
+		Check(parsed, "kServicePipeSddl parses");
+		BYTE iu[SECURITY_MAX_SID_SIZE];
+		DWORD iu_size = sizeof(iu);
+		CreateWellKnownSid(WinInteractiveSid, nullptr, iu, &iu_size);
+		BOOL present = FALSE, defaulted = FALSE;
+		PACL dacl = nullptr;
+		ACCESS_MASK iu_mask = 0;
+		bool found = false;
+		if (parsed && GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl)
+			for (DWORD i = 0; i < dacl->AceCount; i++)
+			{
+				void *ace = nullptr;
+				if (GetAce(dacl, i, &ace) && static_cast<ACE_HEADER *>(ace)->AceType == ACCESS_ALLOWED_ACE_TYPE)
+				{
+					auto *a = static_cast<ACCESS_ALLOWED_ACE *>(ace);
+					if (EqualSid(&a->SidStart, iu))
+					{
+						iu_mask |= a->Mask;
+						found = true;
+					}
+				}
+			}
+		Check(found, "kServicePipeSddl has an interactive-users entry");
+		Check(!(iu_mask & (FILE_CREATE_PIPE_INSTANCE | GENERIC_WRITE | GENERIC_ALL | WRITE_DAC | WRITE_OWNER)),
+			"interactive users can't create instances of the service pipe or change its DACL");
+		GENERIC_MAPPING map = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+		DWORD want = winapfs::kPipeClientAccess;
+		MapGenericMask(&want, &map);
+		Check((iu_mask & want) == want, "interactive users get the access a client opens the pipe with");
+		if (sd)
+			LocalFree(sd);
+	}
+
+	// ---- a pipe served by some other process is not the service
+	{
+		wchar_t name[64];
+		swprintf(name, 64, L"\\\\.\\pipe\\winapfs-test-%lu", GetCurrentProcessId());
+		HANDLE srv = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+			1, 4096, 4096, 0, nullptr);
+		HANDLE cli = CreateFileW(name, winapfs::kPipeClientAccess, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		Check(srv != INVALID_HANDLE_VALUE && cli != INVALID_HANDLE_VALUE, "test pipe connects with kPipeClientAccess");
+		std::string why;
+		Check(cli != INVALID_HANDLE_VALUE && !winapfs::PipeServedByService(cli, why) && !why.empty(),
+			"PipeServedByService refuses a pipe this test serves");
+		if (cli != INVALID_HANDLE_VALUE)
+			CloseHandle(cli);
+		if (srv != INVALID_HANDLE_VALUE)
+			CloseHandle(srv);
 	}
 
 	std::printf("%s (%d failures)\n", g_fail ? "FAILED" : "control_test: OK", g_fail);

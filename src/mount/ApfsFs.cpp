@@ -93,7 +93,22 @@ static uint64_t NsToFileTime(int64_t ns)
 
 ApfsFs::ApfsFs(std::unique_ptr<Volume> vol, const MountOptions &opts) : m_vol(std::move(vol)), m_opts(opts)
 {
-	ConvertStringSecurityDescriptorToSecurityDescriptorW(m_vol->Writable() ? kSddlWritable : kSddlReadOnly, SDDL_REVISION_1, &m_sd, &m_sd_size);
+	std::wstring sddl = m_vol->Writable() ? kSddlWritable : kSddlReadOnly;
+	if (!m_opts.owner_sid.empty())
+	{
+		// one account instead of everyone (encrypted volumes: whoever unlocked it)
+		const wchar_t *everyone = m_vol->Writable() ? L"(A;;0x1301ff;;;WD)" : L"(A;;FRFX;;;WD)";
+		std::wstring user = m_vol->Writable() ? L"(A;;0x1301ff;;;" + m_opts.owner_sid + L")" : L"(A;;FRFX;;;" + m_opts.owner_sid + L")";
+		size_t at = sddl.find(everyone);
+		if (at != std::wstring::npos)
+			sddl.replace(at, wcslen(everyone), user);
+	}
+	if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &m_sd, &m_sd_size) &&
+	    !m_opts.owner_sid.empty())
+	{
+		// never fall back to everyone for a restricted volume: SYSTEM and Administrators only
+		ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", SDDL_REVISION_1, &m_sd, &m_sd_size);
+	}
 	VolumeSpace space;
 	if (m_vol->GetSpace(space) && space.block_size)
 		m_block_size = space.block_size;
@@ -1703,6 +1718,27 @@ std::wstring ApfsFs::MountPoint() const
 	if (s.compare(0, 4, L"\\\\.\\") == 0)
 		s = s.substr(4);   // Mount Manager form \\.\X: -> X:
 	return s;
+}
+
+std::wstring CurrentUserSid()
+{
+	HANDLE token = nullptr;
+	if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) &&
+	    !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+		return L"";
+	std::wstring out;
+	DWORD n = 0;
+	GetTokenInformation(token, TokenUser, nullptr, 0, &n);
+	std::vector<BYTE> buf(n ? n : 1);
+	wchar_t *str = nullptr;
+	if (n && GetTokenInformation(token, TokenUser, buf.data(), n, &n) &&
+	    ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buf.data())->User.Sid, &str))
+	{
+		out = str;
+		LocalFree(str);
+	}
+	CloseHandle(token);
+	return out;
 }
 
 bool LoadWinFsp()

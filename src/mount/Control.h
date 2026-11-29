@@ -34,6 +34,22 @@ extern const wchar_t *const kServicePipe;
 extern const wchar_t *const kDebugPipe;
 std::wstring DefaultControlPipe();
 
+// The service pipe's DACL: SYSTEM and Administrators full, interactive users
+// only what a client needs (read, FILE_WRITE_DATA, FILE_WRITE_ATTRIBUTES for
+// message mode). Not GENERIC_WRITE: for a pipe that includes
+// FILE_CREATE_PIPE_INSTANCE, which would let any local user serve their own
+// instance of \\.\pipe\winapfs and receive other users' requests, passwords
+// included.
+extern const wchar_t *const kServicePipeSddl;
+// The access a client opens the pipe with (what kServicePipeSddl grants).
+extern const unsigned long kPipeClientAccess;
+
+// Whether the process serving a connected pipe is the running winapfs
+// service. Clients of kServicePipe check this before sending anything, so a
+// program that took the pipe name (e.g. while the service was stopped) gets
+// no requests. why: the reason when false.
+bool PipeServedByService(void *pipe, std::string &why);
+
 struct VolumeStatus
 {
 	std::string uuid, name, state, letter, mode, disk, note;

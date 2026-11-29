@@ -676,6 +676,32 @@ Long copy sessions (user report 2026-11-17: "freezes and slows to almost 0"):
   deadlock; `race.read_truncate` (`apfsrw-bench --race`).
 - The fsck-apfs workflow requires every CTest test to be in one of its stage
   regexes: add new test name prefixes there.
+
+### 2026-11-29: password-handling review (issue #2, SECURITY.md)
+
+- **Control pipe impostors**: the pipe DACL gave interactive users GRGW, and
+  GENERIC_WRITE includes FILE_CREATE_PIPE_INSTANCE (= FILE_APPEND_DATA): any
+  local user could serve their own instance of `\\.\pipe\winapfs` and receive
+  passwords, including the tray's remembered ones (fake a "locked" volume from
+  `ctl list`). Now `kServicePipeSddl` (Control.cpp) gives IU 0x12018b (read,
+  FILE_WRITE_DATA, FILE_WRITE_ATTRIBUTES), clients open with
+  `kPipeClientAccess`, the service's first instance uses
+  FILE_FLAG_FIRST_PIPE_INSTANCE (refuses a name someone already holds), and
+  clients of the real pipe check `PipeServedByService` (server PID = the
+  running service's PID) before sending. The debug pipe keeps the default DACL.
+- **Encrypted volumes per user**: `MountOptions::owner_sid` replaces the
+  Everyone ACE with that SID (SY and BA stay). The service impersonates the
+  pipe client to get it (`Serve` → `Mount(uuid, pw, sid)` → TryMount); the CLI
+  uses `CurrentUserSid()`. Auto-mounts of encrypted volumes don't exist (they
+  need a password), so every encrypted mount has an owner.
+- ApfsLib's `GetVolume` wipes `m_passphrase` after Init (it kept it for the
+  container's lifetime). `winapfs ctl mount <vol> --ask` prompts; help texts
+  say `--password` is visible to other programs.
+- Tests: `unit.control` (DACL masks, impostor pipe refused), `service.control`
+  (Secret's mount ACL has this user's SID, no Everyone).
+- Still by design: any interactive user may mount/unmount/eject/set through
+  the pipe (the tray needs it; ReadWrite on physical disks also needs the
+  admin-only AllowDiskWrites).
 Profiling: `WINAPFS_PROFILE=1` samples every winapfs thread (~1 ms) and prints
 the hottest functions at exit (Profiler.cpp), plus listings per pid.
 `apfsrw-bench ... --files N --small KiB` measures engine file creation.

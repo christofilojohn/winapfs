@@ -46,8 +46,11 @@ static void Usage()
 		"  --partition <n>            GPT entry index (mount; default: first APFS partition)\n"
 		"  --dir <base>               mount-all: mount each volume at <base>\\<volume name>\n"
 		"                             instead of a free drive letter\n"
-		"  -p, --password <pw>        password or recovery key for encrypted volumes\n"
+		"  -p, --password <pw>        password or recovery key for encrypted volumes (other\n"
+		"                             programs can read command lines: prefer --ask)\n"
 		"  --ask                      prompt for the password of encrypted volumes\n"
+		"                             (an unlocked volume is accessible to this account,\n"
+		"                             SYSTEM and administrators only)\n"
 		"  --rw                       mount read-write (experimental). Refused when the disk\n"
 		"                             was not ejected cleanly, and for system, Time Machine,\n"
 		"                             sealed, encrypted and Fusion volumes\n"
@@ -303,8 +306,11 @@ static int CmdMount(const Args &a)
 	if (!vol)
 		return 1;
 
+	MountOptions mo = a.opts;
+	if (vi->encrypted)
+		mo.owner_sid = CurrentUserSid();   // unlocked for this account only
 	s.containers.push_back(std::move(c));
-	if (!MountOne(s, std::move(vol), a.positional.size() > 1 ? a.positional[1] : L"*", a.opts))
+	if (!MountOne(s, std::move(vol), a.positional.size() > 1 ? a.positional[1] : L"*", mo))
 		return 1;
 	return s.RunOrWait(a.run);
 }
@@ -368,7 +374,10 @@ static int CmdMountAll(const Args &a)
 					CreateDirectoryW(a.dir.c_str(), nullptr);
 					mp = a.dir + L"\\" + ApfsNameToWindows(vi.name);
 				}
-				if (!MountOne(s, std::move(vol), mp, a.opts))
+				MountOptions mo = a.opts;
+				if (vi.encrypted)
+					mo.owner_sid = CurrentUserSid();   // unlocked for this account only
+				if (!MountOne(s, std::move(vol), mp, mo))
 					failures++;
 			}
 			s.containers.push_back(std::move(c));

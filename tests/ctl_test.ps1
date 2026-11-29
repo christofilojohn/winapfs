@@ -171,6 +171,15 @@ if ($Phase -eq 'inner') {
 	$v = Vols
 	Check ($r.Code -eq 0 -and $v['Secret'].State -eq 'mounted' -and $v['Secret'].Mode -eq 'ro') "Secret unlocked and mounted (read-only)"
 	Check (Test-Path "$($v['Secret'].Letter)\") "Secret is reachable at $($v['Secret'].Letter)"
+	# an unlocked encrypted volume belongs to the account that unlocked it
+	$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+	$sids = @()
+	try {
+		$acl = [IO.Directory]::GetAccessControl("$($v['Secret'].Letter)\")
+		$sids = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+			Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { $_.IdentityReference.Value })
+	} catch { $sids = @("error: $_") }
+	Check (($sids -contains $me) -and -not ($sids -contains 'S-1-1-0')) "Secret's ACL names this account, not Everyone ($($sids -join ', '))"
 
 	Check ((Ctl @('eject', 'Basic')).Code -eq 0) "eject Basic"
 	Check (-not (Vols).ContainsKey('Basic')) "Basic is gone from the list"

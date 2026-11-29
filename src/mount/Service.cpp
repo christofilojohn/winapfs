@@ -32,6 +32,8 @@
 #include "Mount.h"
 #include "messages.h"
 
+#include <ApfsLib/Util.h>   // GetPassword
+
 #include <Windows.h>
 #include <cfgmgr32.h>
 #include <dbt.h>
@@ -440,16 +442,17 @@ public:
 		return out;
 	}
 
-	std::string Mount(const std::string &uuid, const std::string &password)
+	// client_sid: who asked; an encrypted volume is mounted for that account only
+	std::string Mount(const std::string &uuid, const std::string &password, const std::wstring &client_sid)
 	{
 		bool siblings = false;
-		std::string r = MountLocked(uuid, password, siblings);
+		std::string r = MountLocked(uuid, password, client_sid, siblings);
 		if (siblings)
 			Scan();   // remount the volumes stopped to make the device writable
 		return r;
 	}
 
-	std::string MountLocked(const std::string &uuid, const std::string &password, bool &siblings)
+	std::string MountLocked(const std::string &uuid, const std::string &password, const std::wstring &client_sid, bool &siblings)
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		Disk *d = nullptr;
@@ -474,7 +477,9 @@ public:
 			{
 				if (vi.encrypted && password.empty())
 					return "the volume is encrypted: a password (or recovery key) is needed";
-				if (!TryMount(*d, *c, vi, password, true))
+				if (vi.encrypted && client_sid.empty())
+					return "cannot identify the account asking to unlock the volume";
+				if (!TryMount(*d, *c, vi, password, true, client_sid))
 					return s->note.empty() ? "cannot mount it" : s->note;
 				d->containers.push_back(std::move(c));
 				if (d->notify == nullptr && m_status && d->path.compare(0, 4, "\\\\.\\") == 0)
@@ -963,7 +968,10 @@ private:
 
 	// Mounts one volume; records the outcome in its VolStatus. explicit_request:
 	// asked for through the control pipe (mounts disabled volumes too).
-	bool TryMount(Disk &disk, Container &c, const VolumeInfo &vi, const std::string &password, bool explicit_request)
+	// owner_sid: the account that unlocked an encrypted volume; only it (plus
+	// SYSTEM and Administrators) may open its files.
+	bool TryMount(Disk &disk, Container &c, const VolumeInfo &vi, const std::string &password, bool explicit_request,
+	              const std::wstring &owner_sid = std::wstring())
 	{
 		VolStatus &s = disk.vols[vi.uuid];
 		s.name = vi.name;
@@ -1022,6 +1030,16 @@ private:
 		}
 		MountOptions mo;
 		mo.hide_dotfiles = m_cfg.Dword(sub, L"HideDotfiles", m_cfg.Dword(L"", L"HideDotfiles", 1)) != 0;
+		if (vi.encrypted)
+		{
+			if (owner_sid.empty())
+			{
+				s.state = "locked";
+				s.note = "cannot identify the account that unlocked it";
+				return false;
+			}
+			mo.owner_sid = owner_sid;
+		}
 		std::unique_ptr<ApfsFs> fs(new ApfsFs(std::move(vol), mo));
 		wchar_t mp[] = { letter, L':', 0 };
 		// before the drive appears, so Explorer shows it with the icon at once
@@ -1103,14 +1121,23 @@ public:
 	}
 
 private:
-	HANDLE NewInstance()
+	// first: the service's first instance claims the name
+	// (FILE_FLAG_FIRST_PIPE_INSTANCE): if another program already created a
+	// pipe of that name, fail instead of sharing it with that program.
+	HANDLE NewInstance(bool first = false)
 	{
 		SECURITY_ATTRIBUTES sa = { sizeof(sa), m_sd, FALSE };
-		HANDLE h = CreateNamedPipeW(m_pipe.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+		HANDLE h = CreateNamedPipeW(m_pipe.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
 			PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES,
 			65536, 4096, 0, m_sd ? &sa : nullptr);
 		if (h == INVALID_HANDLE_VALUE)
-			Log(0, "cannot create the control pipe (error %lu)", GetLastError());
+		{
+			DWORD e = GetLastError();
+			if (first && e == ERROR_ACCESS_DENIED)
+				Log(0, "the control pipe %ls already exists: another program holds its name; not serving it", m_pipe.c_str());
+			else
+				Log(0, "cannot create the control pipe (error %lu)", e);
+		}
 		return h;
 	}
 
@@ -1118,7 +1145,7 @@ private:
 	// served, so the pipe name never disappears between requests.
 	void Run()
 	{
-		HANDLE h = NewInstance();
+		HANDLE h = NewInstance(true);
 		while (h != INVALID_HANDLE_VALUE && WaitForSingleObject(m_stop, 0) == WAIT_TIMEOUT)
 		{
 			OVERLAPPED ov = {};
@@ -1242,7 +1269,14 @@ private:
 		{
 			while (!req.empty() && (req.back() == '\n' || req.back() == '\r'))
 				req.pop_back();
-			resp = Handle(req);
+			// who asked (encrypted volumes are mounted for that account only)
+			std::wstring client_sid;
+			if (ImpersonateNamedPipeClient(h))
+			{
+				client_sid = CurrentUserSid();
+				RevertToSelf();
+			}
+			resp = Handle(req, client_sid);
 			SecureClear(req);
 		}
 		DWORD done = 0;
@@ -1266,7 +1300,7 @@ private:
 		CloseHandle(ov.hEvent);
 	}
 
-	std::string Handle(const std::string &req)
+	std::string Handle(const std::string &req, const std::wstring &client_sid)
 	{
 		std::vector<std::string> f = SplitTabs(req);
 		const std::string &cmd = f[0];
@@ -1281,7 +1315,7 @@ private:
 				out += l + "\n";
 		}
 		else if (cmd == "mount" && f.size() >= 2)
-			err = m_mounter.Mount(f[1], f.size() >= 3 ? f[2] : "");
+			err = m_mounter.Mount(f[1], f.size() >= 3 ? f[2] : "", client_sid);
 		else if (cmd == "unmount" && f.size() >= 2)
 			err = m_mounter.Unmount(f[1]);
 		else if (cmd == "eject" && f.size() >= 2)
@@ -1311,8 +1345,8 @@ private:
 	int m_active_workers = 0;
 };
 
-// interactive users may use the pipe; SYSTEM and administrators fully
-const wchar_t *kPipeSddl = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+// interactive users may use the pipe, not serve it (see kServicePipeSddl)
+const wchar_t *kPipeSddl = kServicePipeSddl;
 
 // ---------------------------------------------------------------- the service
 
@@ -1754,7 +1788,10 @@ int CmdCtl(const std::vector<std::wstring> &args)
 	auto usage = [] {
 		fprintf(stderr,
 			"usage: winapfs ctl list\n"
-			"       winapfs ctl mount <volume> [--password <pw>]\n"
+			"       winapfs ctl mount <volume> [--ask | --password <pw>]\n"
+			"                                         --ask prompts (a --password is visible to\n"
+			"                                         other programs); an unlocked volume is\n"
+			"                                         accessible to your account only\n"
 			"       winapfs ctl unmount <volume>\n"
 			"       winapfs ctl eject <volume>        unmount the disk's volumes and eject it\n"
 			"       winapfs ctl verify <volume>       check the APFS container (winapfs-fsck -c)\n"
@@ -1833,11 +1870,22 @@ int CmdCtl(const std::vector<std::wstring> &args)
 		return 1;
 	}
 	std::string req;
+	SecretStringGuard req_guard{ req };
 	if (cmd == "mount")
 	{
 		req = "mount\t" + uuid;
 		if (args.size() >= 4 && args[2] == L"--password")
 			req += "\t" + WideToUtf8(args[3]);
+		else if (args.size() >= 3 && args[2] == L"--ask")
+		{
+			fprintf(stderr, "Password (or recovery key) for %s: ", want.c_str());
+			std::string pw;
+			GetPassword(pw);
+			if (pw.empty())
+				return 1;
+			req += "\t" + pw;
+			SecureClear(pw);
+		}
 	}
 	else if (cmd == "unmount" || cmd == "eject" || cmd == "verify")
 		req = cmd + "\t" + uuid;

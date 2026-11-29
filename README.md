@@ -288,3 +288,6 @@ Anthropic, used for writing code, tests and documentation.*
 Bug reports are very welcome, especially from real disks. Please include
 `winapfs list` output, your Windows version, and for write problems the output
 of `winapfs-fsck` on the disk. Never send disk images that contain private data.
+
+Security problems: please report them privately, as [SECURITY.md](SECURITY.md)
+describes, not as public issues.

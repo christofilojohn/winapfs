@@ -22,7 +22,14 @@ struct MountOptions
 {
 	bool debug = false;
 	bool hide_dotfiles = true;    // names starting with '.' are FILE_ATTRIBUTE_HIDDEN (as on macOS)
+	// Non-empty (a SID string): only this account (plus SYSTEM and
+	// Administrators) may open files, instead of everyone. Used for encrypted
+	// volumes: the account that unlocked one gets it, other users of the PC don't.
+	std::wstring owner_sid;
 };
+
+// The SID (string form) of this process's user, or "".
+std::wstring CurrentUserSid();
 
 class ApfsFs
 {
